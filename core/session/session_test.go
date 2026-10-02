@@ -89,17 +89,13 @@ func TestRun(t *testing.T) {
 		t.Fatalf("arquivo = dir:%v size:%d", info.IsDir(), info.Size())
 	}
 
-	const appID = 1
-	const appHash = "hash"
 	var seenID int
 	var seenHash string
 	var elapsed time.Duration
 	var fnCalled bool
 
 	err = Run(ctx, Options{
-		AppID:   appID,
-		AppHash: appHash,
-		Dir:     dir,
+		Dir: dir,
 		setup: func(id int, hash string, opts *telegram.Options) {
 			seenID = id
 			seenHash = hash
@@ -120,11 +116,11 @@ func TestRun(t *testing.T) {
 		return callErr
 	})
 
-	if seenID != appID {
-		t.Fatalf("app id = %d, want %d", seenID, appID)
+	if seenID != builtinAppID {
+		t.Fatalf("app id = %d, want %d", seenID, builtinAppID)
 	}
-	if seenHash != appHash {
-		t.Fatalf("app hash = %q, want %q", seenHash, appHash)
+	if seenHash != builtinAppHash {
+		t.Fatalf("app hash = %q, want %q", seenHash, builtinAppHash)
 	}
 	gotPath, gotNS, pathErr := (Options{Dir: dir}).file()
 	if pathErr != nil {
