@@ -17,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\n"
+const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\nuso: tghunt scan [--dir DIR] [--namespace NAME] --seed-channel=ALVO\n"
 
 var errUsage = errors.New("usage")
 
@@ -81,6 +81,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	status.Flags().StringVar(&namespace, "namespace", "", "namespace da sessão")
 	status.Flags().BoolVar(&asJSON, "json", false, "imprime a conta em JSON")
 	root.AddCommand(status)
+	root.AddCommand(newScan(stdout, stderr, &dir, &namespace, setup))
 
 	if args == nil {
 		args = []string{}

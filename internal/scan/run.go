@@ -1,0 +1,522 @@
+package scan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"github.com/nxxhx/telehunting-go/core"
+)
+
+const (
+	joinTries = 3
+	seedGap   = time.Second
+	pageSize  = 100
+)
+
+var errNotMember = errors.New("ausente")
+
+// Entity é o metadado público de uma semente.
+type Entity struct {
+	ID          int64  `json:"id"`
+	Type        string `json:"type"`
+	Title       string `json:"title"`
+	Username    string `json:"username"`
+	Display     string `json:"display"`
+	Description string `json:"description"`
+}
+
+// SeedResult é uma semente no JSON.
+type SeedResult struct {
+	Input        string  `json:"input"`
+	Normalized   string  `json:"normalized"`
+	Joined       bool    `json:"joined"`
+	MessagesRead int     `json:"messages_read"`
+	Entity       *Entity `json:"entity"`
+	Error        string  `json:"error"`
+}
+
+// Report é o JSON do scan.
+type Report struct {
+	Seeds []SeedResult `json:"seeds"`
+	Links []Link       `json:"links"`
+	Valid int          `json:"-"`
+}
+
+type parsed struct {
+	seed Seed
+	ok   bool
+	view SeedResult
+}
+
+// Run lê o config, resolve cada semente e devolve o relatório.
+// Cancelar ctx devolve o que já foi resolvido e err nil.
+func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
+	app, err := core.Open(opt)
+	if err != nil {
+		return Report{}, err
+	}
+
+	items := make([]parsed, len(raw))
+	valid := 0
+	for i, in := range raw {
+		seed, err := Parse(in)
+		if err != nil {
+			items[i] = parsed{view: SeedResult{Input: in, Error: ErrInvalid.Error()}}
+			continue
+		}
+		items[i] = parsed{seed: seed, ok: true, view: SeedResult{Input: seed.Input, Normalized: seed.Normalized}}
+		valid++
+	}
+
+	report := Report{Seeds: make([]SeedResult, 0, len(items)), Links: []Link{}, Valid: valid}
+	if valid == 0 {
+		for _, item := range items {
+			report.Seeds = append(report.Seeds, item.view)
+		}
+		return report, nil
+	}
+
+	var texts []SourceText
+	err = app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+		api := client.API()
+		gap := false
+		for _, item := range items {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !item.ok {
+				report.Seeds = append(report.Seeds, item.view)
+				continue
+			}
+			if gap {
+				if err := pause(ctx, seedGap); err != nil {
+					return nil
+				}
+			}
+			gap = true
+			view, peer, history, err := resolve(ctx, app, api, item.seed)
+			if err != nil {
+				return nil
+			}
+			if history {
+				n, more := readHistory(ctx, app, api, peer)
+				view.MessagesRead = n
+				texts = append(texts, more...)
+			}
+			report.Seeds = append(report.Seeds, view)
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		return Report{}, err
+	}
+	report.Links = CollectLinks(texts)
+	if report.Links == nil {
+		report.Links = []Link{}
+	}
+	return report, nil
+}
+
+func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (SeedResult, tg.InputPeerClass, bool, error) {
+	view := SeedResult{Input: seed.Input, Normalized: seed.Normalized}
+	if seed.Kind == KindID {
+		peer, ent, err := findDialog(ctx, api, seed)
+		if err != nil {
+			if ctx.Err() != nil {
+				return view, nil, false, ctx.Err()
+			}
+			if !errors.Is(err, errNotMember) {
+				app.Log.Warn(fmt.Sprintf("semente %s: %v", seed.Input, err))
+			}
+			view.Error = "conta não está no canal"
+			return view, nil, false, nil
+		}
+		ent.Description = about(ctx, app, api, ent, peer)
+		view.Entity = ent
+		view.Joined = true
+		return view, peer, true, nil
+	}
+
+	peer, ent, kind, err := resolveUsername(ctx, api, seed)
+	if err != nil {
+		if ctx.Err() != nil {
+			return view, nil, false, ctx.Err()
+		}
+		app.Log.Warn(fmt.Sprintf("semente %s: %v", seed.Input, err))
+		view.Error = "resolução falhou"
+		return view, nil, false, nil
+	}
+	switch kind {
+	case "user":
+		view.Entity = ent
+		return view, peer, true, nil
+	case "channel":
+		username := ent.Username
+		if username == "" {
+			view.Entity = ent
+			view.Error = "canal sem username"
+			return view, nil, false, nil
+		}
+		if err := join(ctx, app, api, seed.Input, &tg.InputChannel{ChannelID: ent.ID, AccessHash: accessHash(peer)}); err != nil {
+			if ctx.Err() != nil {
+				return view, nil, false, ctx.Err()
+			}
+			view.Entity = ent
+			view.Error = "join falhou"
+			return view, nil, false, nil
+		}
+		ent.Description = about(ctx, app, api, ent, peer)
+		view.Entity = ent
+		view.Joined = true
+		return view, peer, true, nil
+	case "chat":
+		if ent.Username == "" {
+			view.Entity = ent
+			view.Error = "grupo sem username"
+			return view, nil, false, nil
+		}
+		view.Entity = ent
+		view.Error = "grupo sem join por username"
+		return view, nil, false, nil
+	default:
+		view.Error = "tipo desconhecido"
+		return view, nil, false, nil
+	}
+}
+
+func join(ctx context.Context, app *core.Core, api *tg.Client, input string, channel *tg.InputChannel) error {
+	var last error
+	for try := 0; try < joinTries; try++ {
+		if try > 0 {
+			if err := pause(ctx, seedGap); err != nil {
+				return err
+			}
+		}
+		_, err := api.ChannelsJoinChannel(ctx, channel)
+		if err == nil || tgerr.Is(err, "USER_ALREADY_PARTICIPANT") {
+			return nil
+		}
+		last = err
+		app.Log.Warn(fmt.Sprintf("semente %s: %v", input, err))
+		if d, ok := tgerr.AsFloodWait(err); ok {
+			if err := app.Wait(ctx, d); err != nil {
+				return err
+			}
+		}
+	}
+	if last == nil {
+		last = fmt.Errorf("join falhou")
+	}
+	return last
+}
+
+func resolveUsername(ctx context.Context, api *tg.Client, seed Seed) (tg.InputPeerClass, *Entity, string, error) {
+	username := seed.Normalized
+	if seed.Kind == KindJoinchat {
+		upd, err := importInvite(ctx, api, seed.Hash)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		peer, ent, kind := fromUpdates(upd)
+		if peer == nil {
+			return nil, nil, "", fmt.Errorf("tipo desconhecido")
+		}
+		return peer, ent, kind, nil
+	}
+	res, err := api.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: username})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	switch p := res.Peer.(type) {
+	case *tg.PeerChannel:
+		ch := channelByID(res.Chats, p.ChannelID)
+		if ch == nil {
+			return nil, nil, "", fmt.Errorf("canal ausente")
+		}
+		return peerChannel(ch), entityChannel(ch), "channel", nil
+	case *tg.PeerChat:
+		ch := chatByID(res.Chats, p.ChatID)
+		if ch == nil {
+			return nil, nil, "", fmt.Errorf("chat ausente")
+		}
+		return &tg.InputPeerChat{ChatID: ch.ID}, entityChat(ch), "chat", nil
+	case *tg.PeerUser:
+		u := userByID(res.Users, p.UserID)
+		if u == nil {
+			return nil, nil, "", fmt.Errorf("usuário ausente")
+		}
+		return peerUser(u), entityUser(u), "user", nil
+	default:
+		return nil, nil, "", fmt.Errorf("tipo desconhecido")
+	}
+}
+
+func importInvite(ctx context.Context, api *tg.Client, hash string) (tg.UpdatesClass, error) {
+	var last error
+	for try := 0; try < joinTries; try++ {
+		if try > 0 {
+			if err := pause(ctx, seedGap); err != nil {
+				return nil, err
+			}
+		}
+		upd, err := api.MessagesImportChatInvite(ctx, hash)
+		if err == nil || tgerr.Is(err, "USER_ALREADY_PARTICIPANT") {
+			return upd, nil
+		}
+		last = err
+		if d, ok := tgerr.AsFloodWait(err); ok {
+			if err := pause(ctx, d); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return nil, last
+}
+
+func findDialog(ctx context.Context, api *tg.Client, seed Seed) (tg.InputPeerClass, *Entity, error) {
+	var offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
+	var offsetID, offsetDate int
+	var chatPeer tg.InputPeerClass
+	var chatEnt *Entity
+
+	for page := 0; page < 50; page++ {
+		res, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+			OffsetDate: offsetDate,
+			OffsetID:   offsetID,
+			OffsetPeer: offsetPeer,
+			Limit:      pageSize,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		mod, ok := res.AsModified()
+		if !ok {
+			break
+		}
+		chats := mod.GetChats()
+		users := mod.GetUsers()
+		if p, ent, kind, ok := pick(chats, seed.ID, seed.Peer); ok {
+			if kind == "channel" {
+				return p, ent, nil
+			}
+			if chatPeer == nil {
+				chatPeer, chatEnt = p, ent
+			}
+			if seed.Peer == PeerChat {
+				return chatPeer, chatEnt, nil
+			}
+		}
+		dialogs := mod.GetDialogs()
+		_, sliced := res.(*tg.MessagesDialogsSlice)
+		if !sliced || len(dialogs) == 0 || len(dialogs) < pageSize {
+			break
+		}
+		next, date, ok := nextOffset(dialogs[len(dialogs)-1], mod.GetMessages(), chats, users)
+		if !ok {
+			break
+		}
+		offsetPeer = next
+		offsetID = date.id
+		offsetDate = date.date
+	}
+	if chatPeer != nil && seed.Peer != PeerChannel {
+		return chatPeer, chatEnt, nil
+	}
+	return nil, nil, errNotMember
+}
+
+type offset struct {
+	id   int
+	date int
+}
+
+func nextOffset(dialog tg.DialogClass, messages []tg.MessageClass, chats []tg.ChatClass, users []tg.UserClass) (tg.InputPeerClass, offset, bool) {
+	d, ok := dialog.(*tg.Dialog)
+	if !ok || d.Peer == nil {
+		return nil, offset{}, false
+	}
+	peer, ok := inputFromPeer(d.Peer, chats, users)
+	if !ok {
+		return nil, offset{}, false
+	}
+	when := 0
+	for _, m := range messages {
+		msg, ok := m.(*tg.Message)
+		if ok && msg.ID == d.TopMessage {
+			when = msg.Date
+			break
+		}
+	}
+	return peer, offset{id: d.TopMessage, date: when}, true
+}
+
+func pick(chats []tg.ChatClass, id int64, peer string) (tg.InputPeerClass, *Entity, string, bool) {
+	for _, c := range chats {
+		ch, ok := c.(*tg.Channel)
+		if !ok || ch.ID != id {
+			continue
+		}
+		if peer == PeerChat {
+			continue
+		}
+		return peerChannel(ch), entityChannel(ch), "channel", true
+	}
+	if peer == PeerChannel {
+		return nil, nil, "", false
+	}
+	for _, c := range chats {
+		ch, ok := c.(*tg.Chat)
+		if !ok || ch.ID != id {
+			continue
+		}
+		return &tg.InputPeerChat{ChatID: ch.ID}, entityChat(ch), "chat", true
+	}
+	return nil, nil, "", false
+}
+
+func about(ctx context.Context, app *core.Core, api *tg.Client, ent *Entity, peer tg.InputPeerClass) string {
+	switch ent.Type {
+	case "channel":
+		full, err := api.ChannelsGetFullChannel(ctx, &tg.InputChannel{
+			ChannelID:  ent.ID,
+			AccessHash: accessHash(peer),
+		})
+		if err != nil {
+			app.Log.Warn(fmt.Sprintf("about %d: %v", ent.ID, err))
+			return ""
+		}
+		if f, ok := full.FullChat.(*tg.ChannelFull); ok {
+			return f.About
+		}
+	case "chat":
+		full, err := api.MessagesGetFullChat(ctx, ent.ID)
+		if err != nil {
+			app.Log.Warn(fmt.Sprintf("about %d: %v", ent.ID, err))
+			return ""
+		}
+		if f, ok := full.FullChat.(*tg.ChatFull); ok {
+			return f.About
+		}
+	}
+	return ""
+}
+
+func entityChannel(ch *tg.Channel) *Entity {
+	username, _ := ch.GetUsername()
+	display := ch.Title
+	if display == "" {
+		display = fmt.Sprintf("Channel(%d)", ch.ID)
+	}
+	return &Entity{ID: ch.ID, Type: "channel", Title: ch.Title, Username: username, Display: display}
+}
+
+func entityChat(ch *tg.Chat) *Entity {
+	display := ch.Title
+	if display == "" {
+		display = fmt.Sprintf("Channel(%d)", ch.ID)
+	}
+	return &Entity{ID: ch.ID, Type: "chat", Title: ch.Title, Display: display}
+}
+
+func entityUser(u *tg.User) *Entity {
+	username, _ := u.GetUsername()
+	first, _ := u.GetFirstName()
+	display := fmt.Sprintf("User(%d)", u.ID)
+	if username != "" {
+		display = "@" + username
+	}
+	return &Entity{ID: u.ID, Type: "user", Title: first, Username: username, Display: display}
+}
+
+func peerChannel(ch *tg.Channel) *tg.InputPeerChannel {
+	return &tg.InputPeerChannel{ChannelID: ch.ID, AccessHash: ch.AccessHash}
+}
+
+func peerUser(u *tg.User) *tg.InputPeerUser {
+	return &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
+}
+
+func accessHash(peer tg.InputPeerClass) int64 {
+	switch p := peer.(type) {
+	case *tg.InputPeerChannel:
+		return p.AccessHash
+	case *tg.InputPeerUser:
+		return p.AccessHash
+	default:
+		return 0
+	}
+}
+
+func channelByID(chats []tg.ChatClass, id int64) *tg.Channel {
+	for _, c := range chats {
+		ch, ok := c.(*tg.Channel)
+		if ok && ch.ID == id {
+			return ch
+		}
+	}
+	return nil
+}
+
+func chatByID(chats []tg.ChatClass, id int64) *tg.Chat {
+	for _, c := range chats {
+		ch, ok := c.(*tg.Chat)
+		if ok && ch.ID == id {
+			return ch
+		}
+	}
+	return nil
+}
+
+func userByID(users []tg.UserClass, id int64) *tg.User {
+	for _, u := range users {
+		user, ok := u.(*tg.User)
+		if ok && user.ID == id {
+			return user
+		}
+	}
+	return nil
+}
+
+func inputFromPeer(peer tg.PeerClass, chats []tg.ChatClass, users []tg.UserClass) (tg.InputPeerClass, bool) {
+	switch p := peer.(type) {
+	case *tg.PeerChannel:
+		ch := channelByID(chats, p.ChannelID)
+		if ch == nil {
+			return nil, false
+		}
+		return peerChannel(ch), true
+	case *tg.PeerChat:
+		return &tg.InputPeerChat{ChatID: p.ChatID}, true
+	case *tg.PeerUser:
+		u := userByID(users, p.UserID)
+		if u == nil {
+			return nil, false
+		}
+		return peerUser(u), true
+	default:
+		return nil, false
+	}
+}
+
+func fromUpdates(tg.UpdatesClass) (tg.InputPeerClass, *Entity, string) {
+	return nil, nil, ""
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
