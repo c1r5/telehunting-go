@@ -81,24 +81,39 @@ func TestStatus(t *testing.T) {
 	dir := t.TempDir()
 	writeBolt(t, filepath.Join(dir, "default"), raw)
 
-	var stdout, stderr bytes.Buffer
-	code := Execute([]string{"status", "--dir", dir, "--namespace", "default"}, &stdout, &stderr, func(_ int, _ string, opts *telegram.Options) {
+	setup := func(_ int, _ string, opts *telegram.Options) {
 		opts.PublicKeys = c.Keys()
 		opts.Resolver = c.Resolver()
 		opts.DCList = c.List()
 		opts.Logger = zap.NewNop()
-	})
+	}
 
+	var stdout, stderr bytes.Buffer
+	code := Execute([]string{"status", "--dir", dir, "--namespace", "default"}, &stdout, &stderr, setup)
 	if code != 0 {
 		t.Fatalf("código = %d, stderr = %q", code, stderr.String())
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
+	wantText := "Session status: active\nUsername: alice\nUserID: 10\n"
+	if stdout.String() != wantText {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{"status", "--json", "--dir", dir, "--namespace", "default"}, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("código json = %d, stderr = %q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr json = %q", stderr.String())
+	}
 
 	want := "{\n  \"id\":         10,\n  \"username\":   \"alice\",\n  \"first_name\": \"Alice\",\n  \"last_name\":  \"Example\",\n  \"phone\":      \"15550000000\",\n  \"bot\":        false\n}\n"
 	if stdout.String() != want {
-		t.Fatalf("stdout = %s", stdout.String())
+		t.Fatalf("stdout json = %s", stdout.String())
 	}
 
 	var got account

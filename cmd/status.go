@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/gotd/td/telegram"
@@ -16,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME]\n"
+const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\n"
 
 var errUsage = errors.New("usage")
 
@@ -39,6 +40,7 @@ type account struct {
 // setup nil deixa o resolver do cliente. O teste aponta o cluster.
 func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appHash string, opts *telegram.Options)) int {
 	var dir, namespace string
+	var asJSON bool
 	var help bool
 
 	root := &cobra.Command{
@@ -68,7 +70,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 				Dir:       dir,
 				Namespace: namespace,
 				Setup:     setup,
-			})
+			}, asJSON)
 			if err != nil {
 				return &runError{err: err}
 			}
@@ -77,6 +79,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	}
 	status.Flags().StringVar(&dir, "dir", "", "diretório do bolt")
 	status.Flags().StringVar(&namespace, "namespace", "", "namespace da sessão")
+	status.Flags().BoolVar(&asJSON, "json", false, "imprime a conta em JSON")
 	root.AddCommand(status)
 
 	if args == nil {
@@ -103,7 +106,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	return 1
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, opt session.Options) error {
+func runStatus(ctx context.Context, stdout io.Writer, opt session.Options, asJSON bool) error {
 	var user *tg.User
 	err := session.Run(ctx, opt, func(ctx context.Context, client *telegram.Client) error {
 		u, err := client.Self(ctx)
@@ -114,24 +117,60 @@ func runStatus(ctx context.Context, stdout io.Writer, opt session.Options) error
 		return nil
 	})
 	if err != nil {
+		if unauthorized(err) && !asJSON {
+			return writeText(stdout, account{}, false)
+		}
 		return err
 	}
-	return writeAccount(stdout, user)
-}
-
-func writeAccount(w io.Writer, user *tg.User) error {
 	username, _ := user.GetUsername()
 	first, _ := user.GetFirstName()
 	last, _ := user.GetLastName()
 	phone, _ := user.GetPhone()
-	raw, err := formatAccount(account{
+	a := account{
 		ID:        user.ID,
 		Username:  username,
 		FirstName: first,
 		LastName:  last,
 		Phone:     phone,
 		Bot:       user.Bot,
-	}, terminal(w))
+	}
+	if asJSON {
+		return writeAccount(stdout, a)
+	}
+	return writeText(stdout, a, true)
+}
+
+func unauthorized(err error) bool {
+	return strings.Contains(err.Error(), "sessão não autorizada")
+}
+
+func writeText(w io.Writer, a account, active bool) error {
+	_, err := io.WriteString(w, formatText(a, active, terminal(w)))
+	return err
+}
+
+func formatText(a account, active, color bool) string {
+	state, code := "inactive", "31"
+	if active {
+		state, code = "active", "32"
+	}
+	var b strings.Builder
+	b.WriteString("Session status: ")
+	b.WriteString(paint(state, code, color))
+	b.WriteByte('\n')
+	b.WriteString("Username: ")
+	b.WriteString(a.Username)
+	b.WriteByte('\n')
+	b.WriteString("UserID: ")
+	if active {
+		b.WriteString(strconv.FormatInt(a.ID, 10))
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+func writeAccount(w io.Writer, a account) error {
+	raw, err := formatAccount(a, terminal(w))
 	if err != nil {
 		return err
 	}
