@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,8 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
+	"github.com/nxxhx/telehunting-go/core"
+	coresession "github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"go.uber.org/zap"
 )
@@ -28,22 +32,15 @@ func TestScan(t *testing.T) {
 	c := cluster.NewCluster(cluster.Options{Logger: zap.NewNop()})
 	c.Dispatch(2, "dc")
 
-	channel := &tg.Channel{
-		ID:    4242,
-		Title: "Canal A",
-		Photo: &tg.ChatPhotoEmpty{},
-	}
-	channel.SetAccessHash(77)
-	channel.SetUsername("canal_a")
-	full := &tg.ChannelFull{
-		ID:             channel.ID,
-		About:          "sobre o canal",
-		ChatPhoto:      &tg.PhotoEmpty{},
-		NotifySettings: tg.PeerNotifySettings{},
-	}
+	channelA := testChannel(4242, 77, "Canal A", "canal_a")
+	channelB := testChannel(4343, 78, "Canal B", "canal_b")
+	channelOutro := testChannel(5151, 79, "Outro", "outro")
 
 	var joins atomic.Int32
-	var dialogs atomic.Int32
+	var blockB atomic.Bool
+	var once sync.Once
+	bStarted := make(chan struct{})
+	release := make(chan struct{})
 
 	c.Common().HandleFunc(tg.UsersGetUsersRequestTypeID, func(server *tgtest.Server, req *tgtest.Request) error {
 		var got tg.UsersGetUsersRequest
@@ -64,12 +61,22 @@ func TestScan(t *testing.T) {
 		if err := got.Decode(req.Buf); err != nil {
 			return err
 		}
-		if got.Username != "canal_a" {
-			t.Errorf("username = %q", got.Username)
+		var ch *tg.Channel
+		switch got.Username {
+		case "canal_a":
+			ch = channelA
+		case "canal_b":
+			ch = channelB
+		case "outro":
+			ch = channelOutro
+		case "sumiu":
+			return server.SendErr(req, tgerr.New(400, "USERNAME_NOT_OCCUPIED"))
+		default:
+			return server.SendErr(req, tgerr.New(400, "USERNAME_NOT_OCCUPIED"))
 		}
 		return server.SendResult(req, &tg.ContactsResolvedPeer{
-			Peer:  &tg.PeerChannel{ChannelID: channel.ID},
-			Chats: []tg.ChatClass{channel},
+			Peer:  &tg.PeerChannel{ChannelID: ch.ID},
+			Chats: []tg.ChatClass{ch},
 			Users: []tg.UserClass{},
 		})
 	})
@@ -86,27 +93,62 @@ func TestScan(t *testing.T) {
 		if err := got.Decode(req.Buf); err != nil {
 			return err
 		}
+		about := "sobre o canal"
+		id := channelA.ID
+		if ch, ok := got.Channel.(*tg.InputChannel); ok {
+			id = ch.ChannelID
+			switch ch.ChannelID {
+			case channelB.ID:
+				about = "sobre o canal b"
+			case channelOutro.ID:
+				about = "sobre o outro"
+			}
+		}
 		return server.SendResult(req, &tg.MessagesChatFull{
-			FullChat: full,
-			Chats:    []tg.ChatClass{channel},
-			Users:    []tg.UserClass{},
+			FullChat: &tg.ChannelFull{
+				ID:             id,
+				About:          about,
+				ChatPhoto:      &tg.PhotoEmpty{},
+				NotifySettings: tg.PeerNotifySettings{},
+			},
+			Chats: []tg.ChatClass{channelA, channelB, channelOutro},
+			Users: []tg.UserClass{},
 		})
 	})
-	c.Common().HandleFunc(tg.MessagesGetDialogsRequestTypeID, func(server *tgtest.Server, req *tgtest.Request) error {
-		var got tg.MessagesGetDialogsRequest
+	c.Common().HandleFunc(tg.MessagesGetHistoryRequestTypeID, func(server *tgtest.Server, req *tgtest.Request) error {
+		var got tg.MessagesGetHistoryRequest
 		if err := got.Decode(req.Buf); err != nil {
 			return err
 		}
-		dialogs.Add(1)
-		return server.SendResult(req, &tg.MessagesDialogs{
-			Dialogs: []tg.DialogClass{
-				&tg.Dialog{Peer: &tg.PeerChannel{ChannelID: channel.ID}, TopMessage: 10},
-			},
-			Messages: []tg.MessageClass{
-				&tg.Message{ID: 10, Message: "oi", Date: 1, PeerID: &tg.PeerChannel{ChannelID: channel.ID}},
-			},
-			Chats: []tg.ChatClass{channel},
-			Users: []tg.UserClass{},
+		id := int64(0)
+		if ch, ok := got.Peer.(*tg.InputPeerChannel); ok {
+			id = ch.ChannelID
+		}
+		if id == channelB.ID && blockB.Load() {
+			once.Do(func() { close(bStarted) })
+			<-release
+			return server.SendErr(req, tgerr.New(400, "HISTORY"))
+		}
+		peer := &tg.PeerChannel{ChannelID: id}
+		var msgs []tg.MessageClass
+		switch id {
+		case channelA.ID:
+			msgs = []tg.MessageClass{
+				historyMessage(30, "alpha https://t.me/outro", peer),
+				historyMessage(20, "beta https://t.me/some", peer),
+				historyMessage(10, "alpha https://t.me/outro e https://t.me/joinchat/HASH", peer),
+			}
+		case channelB.ID:
+			msgs = []tg.MessageClass{
+				historyMessage(5, "alpha https://t.me/outro", peer),
+			}
+		default:
+			msgs = []tg.MessageClass{}
+		}
+		return server.SendResult(req, &tg.MessagesMessages{
+			Messages: msgs,
+			Chats:    []tg.ChatClass{},
+			Users:    []tg.UserClass{},
 		})
 	})
 	c.Common().Fallback(tgtest.HandlerFunc(func(server *tgtest.Server, req *tgtest.Request) error {
@@ -147,7 +189,8 @@ func TestScan(t *testing.T) {
 	}
 
 	work := t.TempDir()
-	if err := os.WriteFile(filepath.Join(work, "config.json"), []byte("{\"messages\":{}}\n"), 0o644); err != nil {
+	body := "{\"messages\":{\"limit\":{\"min\":1,\"max\":2},\"keywords\":[\"alpha\"],\"links_only\":true}}\n"
+	if err := os.WriteFile(filepath.Join(work, "config.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	writeBolt(t, filepath.Join(work, "default"), raw)
@@ -159,27 +202,22 @@ func TestScan(t *testing.T) {
 		opts.DCList = c.List()
 		opts.Logger = zap.NewNop()
 	}
-
-	var stdout, stderr bytes.Buffer
-	code := Execute([]string{
+	args := []string{
 		"scan",
 		"--dir", work,
 		"--namespace", "default",
 		"--seed-channel=https://t.me/canal_a",
-		"--seed-channel=4242",
-		"--seed-channel=999",
-	}, &stdout, &stderr, setup)
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Execute(args, &stdout, &stderr, setup)
 	if code != 0 {
 		t.Fatalf("código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-	if joins.Load() != 1 {
+	if joins.Load() != 2 {
 		t.Fatalf("joins = %d", joins.Load())
-	}
-	if dialogs.Load() != 2 {
-		t.Fatalf("dialogs = %d", dialogs.Load())
 	}
 
 	var got scan.Report
@@ -189,29 +227,49 @@ func TestScan(t *testing.T) {
 	if len(got.Seeds) != 3 {
 		t.Fatalf("seeds = %d", len(got.Seeds))
 	}
-	if len(got.Links) != 0 {
+
+	a := got.Seeds[0]
+	if a.Input != "https://t.me/canal_a" || a.Normalized != "canal_a" || !a.Joined || a.MessagesRead != 2 || a.Error != "" {
+		t.Fatalf("canal a = %+v", a)
+	}
+	if a.Entity == nil || a.Entity.ID != 4242 || a.Entity.Display != "Canal A" || a.Entity.Description != "sobre o canal" {
+		t.Fatalf("entity a = %+v", a.Entity)
+	}
+
+	b := got.Seeds[1]
+	if b.Input != "https://t.me/canal_b" || !b.Joined || b.MessagesRead != 1 || b.Error != "" {
+		t.Fatalf("canal b = %+v", b)
+	}
+	if b.Entity == nil || b.Entity.Display != "Canal B" || b.Entity.Description != "sobre o canal b" {
+		t.Fatalf("entity b = %+v", b.Entity)
+	}
+
+	miss := got.Seeds[2]
+	if miss.Input != "https://t.me/sumiu" || miss.Joined || miss.Entity != nil || miss.Error != "resolução falhou" {
+		t.Fatalf("sumiu = %+v", miss)
+	}
+
+	if len(got.Links) != 2 {
 		t.Fatalf("links = %#v", got.Links)
 	}
-
-	url := got.Seeds[0]
-	if url.Input != "https://t.me/canal_a" || url.Normalized != "canal_a" || !url.Joined || url.MessagesRead != 0 || url.Error != "" {
-		t.Fatalf("url = %+v", url)
+	outro := got.Links[0]
+	if outro.Normalized != "outro" || outro.URL != "https://t.me/outro" || outro.Kind != "username" || outro.Mentions != 3 || outro.Description != "sobre o outro" {
+		t.Fatalf("outro = %+v", outro)
 	}
-	if url.Entity == nil || url.Entity.ID != 4242 || url.Entity.Type != "channel" || url.Entity.Title != "Canal A" || url.Entity.Username != "canal_a" || url.Entity.Display != "Canal A" || url.Entity.Description != "sobre o canal" {
-		t.Fatalf("entity url = %+v", url.Entity)
+	if len(outro.Sources) != 2 || outro.Sources[0] != "Canal A" || outro.Sources[1] != "Canal B" {
+		t.Fatalf("sources = %#v", outro.Sources)
 	}
-
-	id := got.Seeds[1]
-	if id.Input != "4242" || id.Normalized != "4242" || !id.Joined || id.MessagesRead != 0 || id.Error != "" {
-		t.Fatalf("id = %+v", id)
+	invite := got.Links[1]
+	if invite.Normalized != "https://t.me/joinchat/HASH" || invite.Kind != "joinchat" || invite.Mentions != 1 || invite.Description != "" {
+		t.Fatalf("joinchat = %+v", invite)
 	}
-	if id.Entity == nil || id.Entity.ID != 4242 || id.Entity.Type != "channel" || id.Entity.Description != "sobre o canal" {
-		t.Fatalf("entity id = %+v", id.Entity)
+	if len(invite.Sources) != 1 || invite.Sources[0] != "Canal A" {
+		t.Fatalf("joinchat sources = %#v", invite.Sources)
 	}
-
-	missing := got.Seeds[2]
-	if missing.Input != "999" || missing.Joined || missing.Entity != nil || missing.Error != "conta não está no canal" || missing.MessagesRead != 0 {
-		t.Fatalf("missing = %+v", missing)
+	for _, link := range got.Links {
+		if link.Normalized == "some" {
+			t.Fatalf("some entrou em links")
+		}
 	}
 
 	stdout.Reset()
@@ -226,4 +284,68 @@ func TestScan(t *testing.T) {
 	if stderr.String() != "nenhuma semente\n" {
 		t.Fatalf("stderr sem semente = %q", stderr.String())
 	}
+
+	blockB.Store(true)
+	runCtx, runCancel := context.WithCancel(context.Background())
+	var partial scan.Report
+	var runErr error
+	done := make(chan struct{})
+	go func() {
+		partial, runErr = scan.Run(runCtx, core.Options{
+			Dir: ".",
+			Log: io.Discard,
+			Session: coresession.Options{
+				Dir:       work,
+				Namespace: "default",
+				Setup:     setup,
+			},
+		}, []string{
+			"https://t.me/canal_a",
+			"https://t.me/canal_b",
+			"https://t.me/sumiu",
+		})
+		close(done)
+	}()
+	select {
+	case <-bStarted:
+	case <-time.After(30 * time.Second):
+		t.Fatal("segunda semente não começou")
+	}
+	runCancel()
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("scan cancelado não encerrou")
+	}
+	if runErr != nil {
+		t.Fatalf("cancel: %v", runErr)
+	}
+	if len(partial.Seeds) < 1 || partial.Seeds[0].Input != "https://t.me/canal_a" || partial.Seeds[0].MessagesRead != 2 {
+		t.Fatalf("parcial seeds = %+v", partial.Seeds)
+	}
+	found := false
+	for _, link := range partial.Links {
+		if link.Normalized == "outro" && link.Mentions == 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("parcial links = %#v", partial.Links)
+	}
+}
+
+func testChannel(id, hash int64, title, username string) *tg.Channel {
+	ch := &tg.Channel{
+		ID:    id,
+		Title: title,
+		Photo: &tg.ChatPhotoEmpty{},
+	}
+	ch.SetAccessHash(hash)
+	ch.SetUsername(username)
+	return ch
+}
+
+func historyMessage(id int, text string, peer tg.PeerClass) *tg.Message {
+	return &tg.Message{ID: id, Message: text, Date: id, PeerID: peer}
 }

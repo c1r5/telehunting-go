@@ -84,6 +84,13 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 	var texts []SourceText
 	err = app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
 		api := client.API()
+		defer func() {
+			report.Links = CollectLinks(texts)
+			if report.Links == nil {
+				report.Links = []Link{}
+			}
+			fillDescriptions(ctx, app, api, report.Links)
+		}()
 		gap := false
 		for _, item := range items {
 			if ctx.Err() != nil {
@@ -104,7 +111,11 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 				return nil
 			}
 			if history {
-				n, more := readHistory(ctx, app, api, peer)
+				display := ""
+				if view.Entity != nil {
+					display = view.Entity.Display
+				}
+				n, more := readHistory(ctx, app, api, peer, display)
 				view.MessagesRead = n
 				texts = append(texts, more...)
 			}
@@ -115,7 +126,6 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 	if err != nil && ctx.Err() == nil {
 		return Report{}, err
 	}
-	report.Links = CollectLinks(texts)
 	if report.Links == nil {
 		report.Links = []Link{}
 	}
