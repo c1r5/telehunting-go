@@ -17,14 +17,15 @@ import (
 
 func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var seeds []string
+	var depth int
 	command := &cobra.Command{
 		Use:           "scan",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			if len(seeds) == 0 {
-				return &runError{err: errors.New("nenhuma semente")}
+			if depth < 1 || len(seeds) == 0 {
+				return errUsage
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -36,7 +37,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 					Namespace: *namespace,
 					Setup:     setup,
 				},
-			}, seeds)
+			}, seeds, depth)
 			if err != nil {
 				return &runError{err: err}
 			}
@@ -51,6 +52,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			return nil
 		},
 	}
+	command.Flags().IntVar(&depth, "depth", 0, "nível máximo, inclusive")
 	command.Flags().StringArrayVar(&seeds, "seed-channel", nil, "url ou id do canal")
 	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
 	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")

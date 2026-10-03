@@ -30,10 +30,12 @@ type Entity struct {
 	Description string `json:"description"`
 }
 
-// SeedResult é uma semente no JSON.
-type SeedResult struct {
+// Entry é um chat escaneado no JSON.
+type Entry struct {
 	Input        string  `json:"input"`
 	Normalized   string  `json:"normalized"`
+	Depth        int     `json:"depth"`
+	From         string  `json:"from"`
 	Joined       bool    `json:"joined"`
 	MessagesRead int     `json:"messages_read"`
 	Entity       *Entity `json:"entity"`
@@ -42,42 +44,50 @@ type SeedResult struct {
 
 // Report é o JSON do scan.
 type Report struct {
-	Seeds []SeedResult `json:"seeds"`
-	Links []Link       `json:"links"`
-	Valid int          `json:"-"`
+	Depth   int     `json:"depth"`
+	Entries []Entry `json:"entries"`
+	Links   []Link  `json:"links"`
+	Valid   int     `json:"-"`
 }
 
 type parsed struct {
 	seed Seed
 	ok   bool
-	view SeedResult
+	view Entry
 }
 
-// Run lê o config, resolve cada semente e devolve o relatório.
+// Run lê o config, resolve as sementes e os links até o nível pedido.
 // Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
+// Neste step o nível seguido para em 1.
+func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report, error) {
 	app, err := core.Open(opt)
 	if err != nil {
 		return Report{}, err
 	}
 
-	items := make([]parsed, len(raw))
+	seen := map[string]struct{}{}
+	items := make([]parsed, 0, len(raw))
 	valid := 0
-	for i, in := range raw {
+	for _, in := range raw {
 		seed, err := Parse(in)
 		if err != nil {
-			items[i] = parsed{view: SeedResult{Input: in, Error: ErrInvalid.Error()}}
+			items = append(items, parsed{view: Entry{Input: in, Error: ErrInvalid.Error()}})
 			continue
 		}
-		items[i] = parsed{seed: seed, ok: true, view: SeedResult{Input: seed.Input, Normalized: seed.Normalized}}
+		if _, ok := seen[seed.Normalized]; ok {
+			continue
+		}
+		seen[seed.Normalized] = struct{}{}
+		items = append(items, parsed{seed: seed, ok: true, view: Entry{Input: seed.Input, Normalized: seed.Normalized}})
 		valid++
 	}
 
-	report := Report{Seeds: make([]SeedResult, 0, len(items)), Links: []Link{}, Valid: valid}
+	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: valid}
 	if valid == 0 {
 		for _, item := range items {
-			report.Seeds = append(report.Seeds, item.view)
+			report.Entries = append(report.Entries, item.view)
 		}
+		sortEntries(report.Entries)
 		return report, nil
 	}
 
@@ -90,14 +100,34 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 				report.Links = []Link{}
 			}
 			fillDescriptions(ctx, app, api, report.Links)
+			sortEntries(report.Entries)
 		}()
-		gap := false
-		for _, item := range items {
+		return walk(ctx, app, api, items, seen, waveLimit(depth), &report, &texts)
+	})
+	if err != nil && ctx.Err() == nil {
+		return Report{}, err
+	}
+	if report.Links == nil {
+		report.Links = []Link{}
+	}
+	if report.Entries == nil {
+		report.Entries = []Entry{}
+	}
+	return report, nil
+}
+
+func walk(ctx context.Context, app *core.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, report *Report, texts *[]SourceText) error {
+	gap := false
+	level := 0
+	current := items
+	for {
+		mentions := map[string]*mention{}
+		for _, item := range current {
 			if ctx.Err() != nil {
 				return nil
 			}
 			if !item.ok {
-				report.Seeds = append(report.Seeds, item.view)
+				report.Entries = append(report.Entries, item.view)
 				continue
 			}
 			if gap {
@@ -110,6 +140,8 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 			if err != nil {
 				return nil
 			}
+			view.Depth = item.view.Depth
+			view.From = item.view.From
 			if history {
 				display := ""
 				if view.Entity != nil {
@@ -117,23 +149,53 @@ func Run(ctx context.Context, opt core.Options, raw []string) (Report, error) {
 				}
 				n, more := readHistory(ctx, app, api, peer, display)
 				view.MessagesRead = n
-				texts = append(texts, more...)
+				*texts = append(*texts, more...)
+				for _, src := range more {
+					noteMentions(src.Text, view.Normalized, mentions)
+				}
 			}
-			report.Seeds = append(report.Seeds, view)
+			report.Entries = append(report.Entries, view)
 		}
-		return nil
-	})
-	if err != nil && ctx.Err() == nil {
-		return Report{}, err
+		if ctx.Err() != nil || level >= limit {
+			return nil
+		}
+		next := schedule(mentions, seen, level+1)
+		if len(next) == 0 {
+			return nil
+		}
+		current = next
+		level++
 	}
-	if report.Links == nil {
-		report.Links = []Link{}
-	}
-	return report, nil
 }
 
-func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (SeedResult, tg.InputPeerClass, bool, error) {
-	view := SeedResult{Input: seed.Input, Normalized: seed.Normalized}
+func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int) []parsed {
+	found := followUps(mentions, seen)
+	out := make([]parsed, 0, len(found))
+	for _, item := range found {
+		seed, err := Parse(item.raw)
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[seed.Normalized]; ok {
+			continue
+		}
+		seen[seed.Normalized] = struct{}{}
+		out = append(out, parsed{
+			seed: seed,
+			ok:   true,
+			view: Entry{
+				Input:      seed.Input,
+				Normalized: seed.Normalized,
+				Depth:      depth,
+				From:       item.from,
+			},
+		})
+	}
+	return out
+}
+
+func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (Entry, tg.InputPeerClass, bool, error) {
+	view := Entry{Input: seed.Input, Normalized: seed.Normalized}
 	if seed.Kind == KindID {
 		peer, ent, err := findDialog(ctx, api, seed)
 		if err != nil {

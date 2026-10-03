@@ -142,6 +142,10 @@ func TestScan(t *testing.T) {
 			msgs = []tg.MessageClass{
 				historyMessage(5, "alpha https://t.me/outro", peer),
 			}
+		case channelOutro.ID:
+			msgs = []tg.MessageClass{
+				historyMessage(4, "alpha https://t.me/neto", peer),
+			}
 		default:
 			msgs = []tg.MessageClass{}
 		}
@@ -202,10 +206,24 @@ func TestScan(t *testing.T) {
 		opts.DCList = c.List()
 		opts.Logger = zap.NewNop()
 	}
+	usageArgs := [][]string{
+		{"scan", "--dir", work, "--namespace", "default", "--seed-channel=https://t.me/canal_a"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "0", "--seed-channel=https://t.me/canal_a"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"},
+	}
+	for _, args := range usageArgs {
+		var stdout, stderr bytes.Buffer
+		code := Execute(args, &stdout, &stderr, setup)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != usageText {
+			t.Fatalf("uso %#v código = %d, stderr = %q, stdout = %s", args, code, stderr.String(), stdout.String())
+		}
+	}
+
 	args := []string{
 		"scan",
 		"--dir", work,
 		"--namespace", "default",
+		"--depth", "1",
 		"--seed-channel=https://t.me/canal_a",
 		"--seed-channel=https://t.me/canal_b",
 		"--seed-channel=https://t.me/sumiu",
@@ -216,7 +234,7 @@ func TestScan(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
 	}
-	if joins.Load() != 2 {
+	if joins.Load() != 3 {
 		t.Fatalf("joins = %d", joins.Load())
 	}
 
@@ -224,32 +242,58 @@ func TestScan(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("json: %v\n%s", err, stdout.String())
 	}
-	if len(got.Seeds) != 3 {
-		t.Fatalf("seeds = %d", len(got.Seeds))
+	if got.Depth != 1 {
+		t.Fatalf("depth = %d", got.Depth)
+	}
+	wantOrder := []string{"canal_a", "canal_b", "sumiu", "https://t.me/joinchat/HASH", "outro"}
+	if len(got.Entries) != len(wantOrder) {
+		t.Fatalf("entries = %+v", got.Entries)
+	}
+	for i, norm := range wantOrder {
+		if got.Entries[i].Normalized != norm {
+			t.Fatalf("ordem[%d] = %s", i, got.Entries[i].Normalized)
+		}
 	}
 
-	a := got.Seeds[0]
-	if a.Input != "https://t.me/canal_a" || a.Normalized != "canal_a" || !a.Joined || a.MessagesRead != 2 || a.Error != "" {
+	a := got.Entries[0]
+	if a.Input != "https://t.me/canal_a" || a.Depth != 0 || a.From != "" || !a.Joined || a.MessagesRead != 2 || a.Error != "" {
 		t.Fatalf("canal a = %+v", a)
 	}
 	if a.Entity == nil || a.Entity.ID != 4242 || a.Entity.Display != "Canal A" || a.Entity.Description != "sobre o canal" {
 		t.Fatalf("entity a = %+v", a.Entity)
 	}
 
-	b := got.Seeds[1]
-	if b.Input != "https://t.me/canal_b" || !b.Joined || b.MessagesRead != 1 || b.Error != "" {
+	b := got.Entries[1]
+	if b.Input != "https://t.me/canal_b" || b.Depth != 0 || b.From != "" || !b.Joined || b.MessagesRead != 1 || b.Error != "" {
 		t.Fatalf("canal b = %+v", b)
 	}
 	if b.Entity == nil || b.Entity.Display != "Canal B" || b.Entity.Description != "sobre o canal b" {
 		t.Fatalf("entity b = %+v", b.Entity)
 	}
 
-	miss := got.Seeds[2]
-	if miss.Input != "https://t.me/sumiu" || miss.Joined || miss.Entity != nil || miss.Error != "resolução falhou" {
+	miss := got.Entries[2]
+	if miss.Input != "https://t.me/sumiu" || miss.Depth != 0 || miss.Joined || miss.Entity != nil || miss.Error != "resolução falhou" {
 		t.Fatalf("sumiu = %+v", miss)
 	}
 
-	if len(got.Links) != 2 {
+	inviteEntry := got.Entries[3]
+	if inviteEntry.Input != "https://t.me/joinchat/HASH" || inviteEntry.Depth != 1 || inviteEntry.From != "canal_a" || inviteEntry.Joined || inviteEntry.Error != "resolução falhou" {
+		t.Fatalf("joinchat entry = %+v", inviteEntry)
+	}
+	followed := got.Entries[4]
+	if followed.Input != "https://t.me/outro" || followed.Depth != 1 || followed.From != "canal_a" || !followed.Joined || followed.MessagesRead != 1 || followed.Error != "" {
+		t.Fatalf("outro entry = %+v", followed)
+	}
+	if followed.Entity == nil || followed.Entity.Display != "Outro" || followed.Entity.Description != "sobre o outro" {
+		t.Fatalf("entity outro = %+v", followed.Entity)
+	}
+	for _, entry := range got.Entries {
+		if entry.Normalized == "neto" {
+			t.Fatalf("neto virou entrada")
+		}
+	}
+
+	if len(got.Links) != 3 {
 		t.Fatalf("links = %#v", got.Links)
 	}
 	outro := got.Links[0]
@@ -266,6 +310,10 @@ func TestScan(t *testing.T) {
 	if len(invite.Sources) != 1 || invite.Sources[0] != "Canal A" {
 		t.Fatalf("joinchat sources = %#v", invite.Sources)
 	}
+	neto := got.Links[2]
+	if neto.Normalized != "neto" || neto.Mentions != 1 || neto.Description != "" {
+		t.Fatalf("neto = %+v", neto)
+	}
 	for _, link := range got.Links {
 		if link.Normalized == "some" {
 			t.Fatalf("some entrou em links")
@@ -281,7 +329,7 @@ func TestScan(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout sem semente = %s", stdout.String())
 	}
-	if stderr.String() != "nenhuma semente\n" {
+	if stderr.String() != usageText {
 		t.Fatalf("stderr sem semente = %q", stderr.String())
 	}
 
@@ -303,7 +351,7 @@ func TestScan(t *testing.T) {
 			"https://t.me/canal_a",
 			"https://t.me/canal_b",
 			"https://t.me/sumiu",
-		})
+		}, 1)
 		close(done)
 	}()
 	select {
@@ -321,8 +369,8 @@ func TestScan(t *testing.T) {
 	if runErr != nil {
 		t.Fatalf("cancel: %v", runErr)
 	}
-	if len(partial.Seeds) < 1 || partial.Seeds[0].Input != "https://t.me/canal_a" || partial.Seeds[0].MessagesRead != 2 {
-		t.Fatalf("parcial seeds = %+v", partial.Seeds)
+	if len(partial.Entries) < 1 || partial.Entries[0].Input != "https://t.me/canal_a" || partial.Entries[0].MessagesRead != 2 {
+		t.Fatalf("parcial entries = %+v", partial.Entries)
 	}
 	found := false
 	for _, link := range partial.Links {

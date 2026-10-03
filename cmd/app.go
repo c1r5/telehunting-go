@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\nuso: tghunt scan [--dir DIR] [--namespace NAME] --seed-channel=ALVO\n"
+const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\nuso: tghunt scan [--dir DIR] [--namespace NAME] --depth N --seed-channel=ALVO\n"
 
 var errUsage = errors.New("usage")
 
