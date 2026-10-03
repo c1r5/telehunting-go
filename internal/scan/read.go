@@ -12,8 +12,17 @@ import (
 
 const messageGap = 100 * time.Millisecond
 
+// BeforeHistory runs before messages.getHistory. The network test blocks one chat here.
+var BeforeHistory func(channelID int64)
+
 func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.InputPeerClass, display string) (int, []SourceText) {
 	if peer == nil || app == nil {
+		return 0, nil
+	}
+	if BeforeHistory != nil {
+		BeforeHistory(historyChannel(peer))
+	}
+	if ctx.Err() != nil {
 		return 0, nil
 	}
 	max := app.Config.Messages.Limit.Max
@@ -71,6 +80,19 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 		offsetID = oldest
 	}
 	return accepted, texts
+}
+
+func historyChannel(peer tg.InputPeerClass) int64 {
+	switch p := peer.(type) {
+	case *tg.InputPeerChannel:
+		return p.ChannelID
+	case *tg.InputPeerChat:
+		return p.ChatID
+	case *tg.InputPeerUser:
+		return p.UserID
+	default:
+		return 0
+	}
 }
 
 func historyMessages(res tg.MessagesMessagesClass) []*tg.Message {

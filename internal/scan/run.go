@@ -1,9 +1,12 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/telegram"
@@ -14,6 +17,7 @@ import (
 
 const (
 	joinTries = 3
+	poolSize  = 4
 	seedGap   = time.Second
 	pageSize  = 100
 )
@@ -116,45 +120,32 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report
 	return report, nil
 }
 
+type scanned struct {
+	index   int
+	entry   Entry
+	texts   []SourceText
+	include bool
+}
+
 func walk(ctx context.Context, app *core.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, report *Report, texts *[]SourceText) error {
-	gap := false
 	level := 0
 	current := items
 	for {
+		if len(current) == 0 {
+			return nil
+		}
+		batch := runWave(ctx, app, api, current)
+		slices.SortFunc(batch, func(a, b scanned) int { return cmp.Compare(a.index, b.index) })
 		mentions := map[string]*mention{}
-		for _, item := range current {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if !item.ok {
-				report.Entries = append(report.Entries, item.view)
+		for _, item := range batch {
+			if !item.include {
 				continue
 			}
-			if gap {
-				if err := pause(ctx, seedGap); err != nil {
-					return nil
-				}
+			report.Entries = append(report.Entries, item.entry)
+			*texts = append(*texts, item.texts...)
+			for _, src := range item.texts {
+				noteMentions(src.Text, item.entry.Normalized, mentions)
 			}
-			gap = true
-			view, peer, history, err := resolve(ctx, app, api, item.seed)
-			if err != nil {
-				return nil
-			}
-			view.Depth = item.view.Depth
-			view.From = item.view.From
-			if history {
-				display := ""
-				if view.Entity != nil {
-					display = view.Entity.Display
-				}
-				n, more := readHistory(ctx, app, api, peer, display)
-				view.MessagesRead = n
-				*texts = append(*texts, more...)
-				for _, src := range more {
-					noteMentions(src.Text, view.Normalized, mentions)
-				}
-			}
-			report.Entries = append(report.Entries, view)
 		}
 		if ctx.Err() != nil || level >= limit {
 			return nil
@@ -166,6 +157,77 @@ func walk(ctx context.Context, app *core.Core, api *tg.Client, items []parsed, s
 		current = next
 		level++
 	}
+}
+
+type waveJob struct {
+	index int
+	item  parsed
+}
+
+func runWave(ctx context.Context, app *core.Core, api *tg.Client, items []parsed) []scanned {
+	jobs := make(chan waveJob)
+	out := make(chan scanned)
+	var wg sync.WaitGroup
+	n := poolSize
+	if n > len(items) {
+		n = len(items)
+	}
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				got := scanItem(ctx, app, api, job.item)
+				got.index = job.index
+				out <- got
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for i, item := range items {
+			select {
+			case <-ctx.Done():
+				return
+			case jobs <- waveJob{index: i, item: item}:
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	batch := make([]scanned, 0, len(items))
+	for item := range out {
+		batch = append(batch, item)
+	}
+	return batch
+}
+
+func scanItem(ctx context.Context, app *core.Core, api *tg.Client, item parsed) scanned {
+	if ctx.Err() != nil {
+		return scanned{}
+	}
+	if !item.ok {
+		return scanned{entry: item.view, include: true}
+	}
+	view, peer, history, err := resolve(ctx, app, api, item.seed)
+	if err != nil {
+		return scanned{}
+	}
+	view.Depth = item.view.Depth
+	view.From = item.view.From
+	var texts []SourceText
+	if history {
+		display := ""
+		if view.Entity != nil {
+			display = view.Entity.Display
+		}
+		n, more := readHistory(ctx, app, api, peer, display)
+		view.MessagesRead = n
+		texts = more
+	}
+	return scanned{entry: view, texts: texts, include: true}
 }
 
 func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int) []parsed {
@@ -261,6 +323,10 @@ func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (En
 	}
 }
 
+// JoinObserver runs before each channels.joinChannel. The returned func runs after the RPC.
+// The network test uses it to see more than one join in flight.
+var JoinObserver func() func()
+
 func join(ctx context.Context, app *core.Core, api *tg.Client, input string, channel *tg.InputChannel) error {
 	var last error
 	for try := 0; try < joinTries; try++ {
@@ -269,7 +335,14 @@ func join(ctx context.Context, app *core.Core, api *tg.Client, input string, cha
 				return err
 			}
 		}
+		var done func()
+		if JoinObserver != nil {
+			done = JoinObserver()
+		}
 		_, err := api.ChannelsJoinChannel(ctx, channel)
+		if done != nil {
+			done()
+		}
 		if err == nil || tgerr.Is(err, "USER_ALREADY_PARTICIPANT") {
 			return nil
 		}

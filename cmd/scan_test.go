@@ -37,10 +37,39 @@ func TestScan(t *testing.T) {
 	channelOutro := testChannel(5151, 79, "Outro", "outro")
 
 	var joins atomic.Int32
+	var flight atomic.Int32
+	var maxFlight atomic.Int32
+	secondJoin := make(chan struct{})
+	var onceSecond sync.Once
+	scan.JoinObserver = func() func() {
+		n := flight.Add(1)
+		for {
+			old := maxFlight.Load()
+			if n <= old || maxFlight.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		if n >= 2 {
+			onceSecond.Do(func() { close(secondJoin) })
+		}
+		select {
+		case <-secondJoin:
+		case <-time.After(15 * time.Second):
+		}
+		return func() { flight.Add(-1) }
+	}
+	t.Cleanup(func() { scan.JoinObserver = nil })
 	var blockB atomic.Bool
 	var once sync.Once
 	bStarted := make(chan struct{})
 	release := make(chan struct{})
+	scan.BeforeHistory = func(id int64) {
+		if id == channelB.ID && blockB.Load() {
+			once.Do(func() { close(bStarted) })
+			<-release
+		}
+	}
+	t.Cleanup(func() { scan.BeforeHistory = nil })
 
 	c.Common().HandleFunc(tg.UsersGetUsersRequestTypeID, func(server *tgtest.Server, req *tgtest.Request) error {
 		var got tg.UsersGetUsersRequest
@@ -123,11 +152,6 @@ func TestScan(t *testing.T) {
 		id := int64(0)
 		if ch, ok := got.Peer.(*tg.InputPeerChannel); ok {
 			id = ch.ChannelID
-		}
-		if id == channelB.ID && blockB.Load() {
-			once.Do(func() { close(bStarted) })
-			<-release
-			return server.SendErr(req, tgerr.New(400, "HISTORY"))
 		}
 		peer := &tg.PeerChannel{ChannelID: id}
 		var msgs []tg.MessageClass
@@ -236,6 +260,9 @@ func TestScan(t *testing.T) {
 	}
 	if joins.Load() != 3 {
 		t.Fatalf("joins = %d", joins.Load())
+	}
+	if maxFlight.Load() < 2 {
+		t.Fatalf("joins em voo = %d", maxFlight.Load())
 	}
 
 	var got scan.Report
@@ -359,6 +386,7 @@ func TestScan(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("segunda semente não começou")
 	}
+	time.Sleep(500 * time.Millisecond)
 	runCancel()
 	close(release)
 	select {
