@@ -43,8 +43,8 @@ type Options struct {
 	Dir       string
 	Namespace string
 
-	// setup recebe o app lido do bolt antes de conectar. O teste aponta o resolver para o cluster.
-	setup func(appID int, appHash string, opts *telegram.Options)
+	// Setup recebe o app lido do bolt antes de conectar. O teste aponta o resolver para o cluster.
+	Setup func(appID int, appHash string, opts *telegram.Options)
 }
 
 // Run abre o cliente com a sessão já gravada e chama fn.
@@ -89,8 +89,8 @@ func Run(ctx context.Context, opt Options, fn func(context.Context, *telegram.Cl
 		},
 		ReconnectionBackoff: func() backoff.BackOff { return newBackoff() },
 	}
-	if opt.setup != nil {
-		opt.setup(appID, appHash, &tgOpts)
+	if opt.Setup != nil {
+		opt.Setup(appID, appHash, &tgOpts)
 	}
 
 	client := telegram.NewClient(appID, appHash, tgOpts)

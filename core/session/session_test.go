@@ -96,7 +96,7 @@ func TestRun(t *testing.T) {
 
 	err = Run(ctx, Options{
 		Dir: dir,
-		setup: func(id int, hash string, opts *telegram.Options) {
+		Setup: func(id int, hash string, opts *telegram.Options) {
 			seenID = id
 			seenHash = hash
 			opts.PublicKeys = c.Keys()
