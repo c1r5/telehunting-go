@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME]\n"
@@ -121,17 +124,79 @@ func writeAccount(w io.Writer, user *tg.User) error {
 	first, _ := user.GetFirstName()
 	last, _ := user.GetLastName()
 	phone, _ := user.GetPhone()
-	raw, err := json.MarshalIndent(account{
+	raw, err := formatAccount(account{
 		ID:        user.ID,
 		Username:  username,
 		FirstName: first,
 		LastName:  last,
 		Phone:     phone,
 		Bot:       user.Bot,
-	}, "", "  ")
+	}, terminal(w))
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(append(raw, '\n'))
+	_, err = w.Write(raw)
 	return err
+}
+
+func formatAccount(a account, color bool) ([]byte, error) {
+	fields := []struct {
+		key  string
+		val  any
+		code string
+	}{
+		{key: "id", val: a.ID, code: "33"},
+		{key: "username", val: a.Username, code: "32"},
+		{key: "first_name", val: a.FirstName, code: "32"},
+		{key: "last_name", val: a.LastName, code: "32"},
+		{key: "phone", val: a.Phone, code: "32"},
+		{key: "bot", val: a.Bot, code: "35"},
+	}
+
+	encoded := make([]string, len(fields))
+	width := 0
+	for i, field := range fields {
+		raw, err := json.Marshal(field.val)
+		if err != nil {
+			return nil, err
+		}
+		encoded[i] = string(raw)
+		if len(field.key) > width {
+			width = len(field.key)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("{\n")
+	for i, field := range fields {
+		key := `"` + field.key + `"`
+		val := encoded[i]
+		pad := strings.Repeat(" ", width-len(field.key)+1)
+		b.WriteString("  ")
+		b.WriteString(paint(key, "36", color))
+		b.WriteByte(':')
+		b.WriteString(pad)
+		b.WriteString(paint(val, field.code, color))
+		if i < len(fields)-1 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("}\n")
+	return []byte(b.String()), nil
+}
+
+func paint(s, code string, color bool) string {
+	if !color {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func terminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	return term.IsTerminal(int(f.Fd()))
 }

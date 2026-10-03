@@ -96,7 +96,7 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 
-	want := "{\n  \"id\": 10,\n  \"username\": \"alice\",\n  \"first_name\": \"Alice\",\n  \"last_name\": \"Example\",\n  \"phone\": \"15550000000\",\n  \"bot\": false\n}\n"
+	want := "{\n  \"id\":         10,\n  \"username\":   \"alice\",\n  \"first_name\": \"Alice\",\n  \"last_name\":  \"Example\",\n  \"phone\":      \"15550000000\",\n  \"bot\":        false\n}\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout = %s", stdout.String())
 	}
