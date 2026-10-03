@@ -62,7 +62,6 @@ type parsed struct {
 
 // Run lê o config, resolve as sementes e os links até o nível pedido.
 // Cancelar ctx devolve o que já foi resolvido e err nil.
-// Neste step o nível seguido para em 1.
 func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report, error) {
 	app, err := core.Open(opt)
 	if err != nil {
@@ -104,9 +103,10 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report
 				report.Links = []Link{}
 			}
 			fillDescriptions(ctx, app, api, report.Links)
+			copyScannedDescriptions(report.Links, report.Entries)
 			sortEntries(report.Entries)
 		}()
-		return walk(ctx, app, api, items, seen, waveLimit(depth), &report, &texts)
+		return walk(ctx, app, api, items, seen, depth, &report, &texts)
 	})
 	if err != nil && ctx.Err() == nil {
 		return Report{}, err

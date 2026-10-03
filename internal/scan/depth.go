@@ -5,14 +5,6 @@ import (
 	"slices"
 )
 
-// waveLimit é 1 neste step. O step 03 sobe o teto até depth.
-func waveLimit(depth int) int {
-	if depth > 1 {
-		return 1
-	}
-	return depth
-}
-
 type mention struct {
 	url     string
 	parents map[string]struct{}
@@ -62,6 +54,24 @@ func minParent(parents map[string]struct{}) string {
 		}
 	}
 	return from
+}
+
+func copyScannedDescriptions(links []Link, entries []Entry) {
+	about := map[string]string{}
+	for _, entry := range entries {
+		if entry.Normalized == "" || entry.Entity == nil {
+			continue
+		}
+		about[entry.Normalized] = entry.Entity.Description
+	}
+	for i := range links {
+		if links[i].Kind != KindUsername {
+			continue
+		}
+		if description, ok := about[links[i].Normalized]; ok {
+			links[i].Description = description
+		}
+	}
 }
 
 func sortEntries(entries []Entry) {

@@ -35,6 +35,7 @@ func TestScan(t *testing.T) {
 	channelA := testChannel(4242, 77, "Canal A", "canal_a")
 	channelB := testChannel(4343, 78, "Canal B", "canal_b")
 	channelOutro := testChannel(5151, 79, "Outro", "outro")
+	channelNeto := testChannel(6161, 80, "Neto", "neto")
 
 	var joins atomic.Int32
 	var flight atomic.Int32
@@ -98,6 +99,8 @@ func TestScan(t *testing.T) {
 			ch = channelB
 		case "outro":
 			ch = channelOutro
+		case "neto":
+			ch = channelNeto
 		case "sumiu":
 			return server.SendErr(req, tgerr.New(400, "USERNAME_NOT_OCCUPIED"))
 		default:
@@ -131,6 +134,8 @@ func TestScan(t *testing.T) {
 				about = "sobre o canal b"
 			case channelOutro.ID:
 				about = "sobre o outro"
+			case channelNeto.ID:
+				about = "sobre o neto"
 			}
 		}
 		return server.SendResult(req, &tg.MessagesChatFull{
@@ -140,7 +145,7 @@ func TestScan(t *testing.T) {
 				ChatPhoto:      &tg.PhotoEmpty{},
 				NotifySettings: tg.PeerNotifySettings{},
 			},
-			Chats: []tg.ChatClass{channelA, channelB, channelOutro},
+			Chats: []tg.ChatClass{channelA, channelB, channelOutro, channelNeto},
 			Users: []tg.UserClass{},
 		})
 	})
@@ -338,12 +343,57 @@ func TestScan(t *testing.T) {
 		t.Fatalf("joinchat sources = %#v", invite.Sources)
 	}
 	neto := got.Links[2]
-	if neto.Normalized != "neto" || neto.Mentions != 1 || neto.Description != "" {
+	if neto.Normalized != "neto" || neto.Mentions != 1 || neto.Description != "sobre o neto" {
 		t.Fatalf("neto = %+v", neto)
 	}
 	for _, link := range got.Links {
 		if link.Normalized == "some" {
 			t.Fatalf("some entrou em links")
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "2",
+		"--seed-channel=https://t.me/canal_a",
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("depth 2 código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+	var deep scan.Report
+	if err := json.Unmarshal(stdout.Bytes(), &deep); err != nil {
+		t.Fatalf("depth 2 json: %v\n%s", err, stdout.String())
+	}
+	if deep.Depth != 2 {
+		t.Fatalf("depth = %d", deep.Depth)
+	}
+	var outroEntry, netoEntry *scan.Entry
+	for i := range deep.Entries {
+		switch deep.Entries[i].Normalized {
+		case "outro":
+			outroEntry = &deep.Entries[i]
+		case "neto":
+			netoEntry = &deep.Entries[i]
+		}
+	}
+	if outroEntry == nil || outroEntry.Depth != 1 || outroEntry.From != "canal_a" {
+		t.Fatalf("outro = %+v", outroEntry)
+	}
+	if netoEntry == nil || netoEntry.Input != "https://t.me/neto" || netoEntry.Depth != 2 || netoEntry.From != "outro" || !netoEntry.Joined {
+		t.Fatalf("neto entry = %+v", netoEntry)
+	}
+	if netoEntry.Entity == nil || netoEntry.Entity.Description != "sobre o neto" {
+		t.Fatalf("neto entity = %+v", netoEntry.Entity)
+	}
+	for _, link := range deep.Links {
+		if link.Normalized == "neto" && link.Description != "sobre o neto" {
+			t.Fatalf("neto link = %+v", link)
 		}
 	}
 
