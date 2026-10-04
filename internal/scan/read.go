@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
-	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/models"
 	"github.com/nxxhx/telehunting-go/internal/app"
@@ -72,9 +71,6 @@ func (h telegramHistory) Read(ctx context.Context, source string, limit int, key
 			Limit:    100,
 		})
 		if err != nil {
-			if d, ok := tgerr.AsFloodWait(err); ok {
-				_ = h.app.Wait(ctx, d)
-			}
 			return accepted, nil
 		}
 		msgs := historyMessages(res)

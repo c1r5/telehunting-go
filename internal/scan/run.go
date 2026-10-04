@@ -398,11 +398,6 @@ func join(ctx context.Context, app *app.Core, api *tg.Client, input string, chan
 		last = err
 		app.Log.Info(fmt.Sprintf("join falhou %s: %v", input, err))
 		app.Log.Warn(fmt.Sprintf("semente %s: %v", input, err))
-		if d, ok := tgerr.AsFloodWait(err); ok {
-			if err := app.Wait(ctx, d); err != nil {
-				return err
-			}
-		}
 	}
 	if last == nil {
 		last = fmt.Errorf("join falhou")
@@ -464,11 +459,6 @@ func importInvite(ctx context.Context, api *tg.Client, hash string) (tg.UpdatesC
 			return upd, nil
 		}
 		last = err
-		if d, ok := tgerr.AsFloodWait(err); ok {
-			if err := pause(ctx, d); err != nil {
-				return nil, err
-			}
-		}
 	}
 	return nil, last
 }

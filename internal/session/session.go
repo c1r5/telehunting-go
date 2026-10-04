@@ -43,6 +43,9 @@ type Options struct {
 	Dir       string
 	Namespace string
 
+	// Flood é a primeira espera do retry de FLOOD_WAIT. Zero mantém uma espera única de Max.
+	Flood time.Duration
+
 	// Setup recebe o app lido do bolt antes de conectar. O teste aponta o resolver para o cluster.
 	Setup func(appID int, appHash string, opts *telegram.Options)
 }
@@ -85,7 +88,7 @@ func Run(ctx context.Context, opt Options, fn func(context.Context, *telegram.Cl
 		Middlewares: []telegram.Middleware{
 			recovery.New(ctx, newBackoff()),
 			retry.New(5),
-			floodWait{},
+			floodWait{base: opt.Flood},
 		},
 		ReconnectionBackoff: func() backoff.BackOff { return newBackoff() },
 	}
@@ -130,32 +133,72 @@ func newBackoff() backoff.BackOff {
 	return b
 }
 
-type floodWait struct{}
+const (
+	floodTries   = 5
+	floodCeiling = time.Minute
+)
 
-func (floodWait) Handle(next tg.Invoker) telegram.InvokeFunc {
+type floodWait struct {
+	base time.Duration
+}
+
+func (f floodWait) Handle(next tg.Invoker) telegram.InvokeFunc {
 	return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
-		err := next.Invoke(ctx, input, output)
-		if err == nil {
-			return nil
+		if f.base <= 0 {
+			return waitFloodOnce(ctx, next, input, output)
 		}
-		d, ok := tgerr.AsFloodWait(err)
-		if !ok {
-			return err
+		gap := f.base
+		for try := 0; try < floodTries; try++ {
+			err := next.Invoke(ctx, input, output)
+			if err == nil {
+				return nil
+			}
+			d, ok := tgerr.AsFloodWait(err)
+			if !ok || d <= 0 {
+				return err
+			}
+			if try == floodTries-1 {
+				return err
+			}
+			wait := gap
+			if wait > floodCeiling {
+				wait = floodCeiling
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			gap *= 2
+			if gap > floodCeiling {
+				gap = floodCeiling
+			}
 		}
-		if d <= 0 {
-			return err
-		}
-		if d > Max {
-			d = Max
-		}
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return err
-		}
+		return nil
+	}
+}
+
+func waitFloodOnce(ctx context.Context, next tg.Invoker, input bin.Encoder, output bin.Decoder) error {
+	err := next.Invoke(ctx, input, output)
+	if err == nil {
+		return nil
+	}
+	d, ok := tgerr.AsFloodWait(err)
+	if !ok || d <= 0 {
+		return err
+	}
+	if d > Max {
+		d = Max
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return err
 	}
 }
 
