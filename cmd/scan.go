@@ -28,6 +28,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	var messagesLimit int
 	var keywordFlags []string
 	var rateLimit string
+	var resume bool
 	var command *cobra.Command
 	command = &cobra.Command{
 		Use:           "scan",
@@ -49,6 +50,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 				over.HasKeywords = true
 				over.Keywords = splitKeywords(keywordFlags)
 			}
+			over.Continue = resume
 			floodWait := 30 * time.Second
 			if command.Flags().Changed("rate-limit") {
 				d, ok := parseRateLimit(rateLimit)
@@ -95,6 +97,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	command.Flags().IntVar(&messagesLimit, "messages-limit", 0, "máximo de mensagens aceitas")
 	command.Flags().StringArrayVar(&keywordFlags, "keyword", nil, "palavras do filtro, separadas por vírgula")
 	command.Flags().StringVar(&rateLimit, "rate-limit", "", "espera inicial do flood, em segundos")
+	command.Flags().BoolVar(&resume, "continue", false, "retoma o último estado")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
 	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
