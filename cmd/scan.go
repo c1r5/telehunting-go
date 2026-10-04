@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core"
@@ -22,7 +23,10 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	var seeds []string
 	var depth int
 	var output string
-	command := &cobra.Command{
+	var messagesLimit int
+	var keywordFlags []string
+	var command *cobra.Command
+	command = &cobra.Command{
 		Use:           "scan",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -30,6 +34,17 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 		RunE: func(*cobra.Command, []string) error {
 			if depth < 1 || len(seeds) == 0 {
 				return errUsage
+			}
+			over := scan.Override{}
+			if command.Flags().Changed("messages-limit") {
+				if messagesLimit < 1 {
+					return errUsage
+				}
+				over.Max = messagesLimit
+			}
+			if command.Flags().Changed("keyword") {
+				over.HasKeywords = true
+				over.Keywords = splitKeywords(keywordFlags)
 			}
 			lg := log.New(stderr)
 			start := fmt.Sprintf("scan | depth: %d | sementes: %d", depth, len(seeds))
@@ -47,7 +62,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 					Namespace: *namespace,
 					Setup:     setup,
 				},
-			}, seeds, depth)
+			}, seeds, depth, over)
 			if err != nil {
 				return &runError{err: err}
 			}
@@ -65,6 +80,8 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	}
 	command.Flags().IntVar(&depth, "depth", 0, "nível máximo, inclusive")
 	command.Flags().StringArrayVar(&seeds, "seed-channel", nil, "url ou id do canal")
+	command.Flags().IntVar(&messagesLimit, "messages-limit", 0, "máximo de mensagens aceitas")
+	command.Flags().StringArrayVar(&keywordFlags, "keyword", nil, "palavras do filtro, separadas por vírgula")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
 	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
@@ -97,4 +114,17 @@ func writeReport(stdout io.Writer, output string, report scan.Report) error {
 		}
 	}
 	return err
+}
+
+func splitKeywords(values []string) []string {
+	out := []string{}
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
 }
