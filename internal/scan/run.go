@@ -74,13 +74,16 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report
 	for _, in := range raw {
 		seed, err := Parse(in)
 		if err != nil {
+			app.Log.Info(fmt.Sprintf("semente inválida: %s", in))
 			items = append(items, parsed{view: Entry{Input: in, Error: ErrInvalid.Error()}})
 			continue
 		}
 		if _, ok := seen[seed.Normalized]; ok {
+			app.Log.Info(fmt.Sprintf("semente repetida: %s", seed.Normalized))
 			continue
 		}
 		seen[seed.Normalized] = struct{}{}
+		app.Log.Info(fmt.Sprintf("semente aceita: %s", seed.Normalized))
 		items = append(items, parsed{seed: seed, ok: true, view: Entry{Input: seed.Input, Normalized: seed.Normalized}})
 		valid++
 	}
@@ -88,6 +91,7 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: valid}
 	if valid == 0 {
 		for _, item := range items {
+			app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
 			report.Entries = append(report.Entries, item.view)
 		}
 		sortEntries(report.Entries)
@@ -134,24 +138,28 @@ func walk(ctx context.Context, app *core.Core, api *tg.Client, items []parsed, s
 		if len(current) == 0 {
 			return nil
 		}
+		app.Log.Info(fmt.Sprintf("onda %d | alvos: %d", level, len(current)))
 		batch := runWave(ctx, app, api, current)
 		slices.SortFunc(batch, func(a, b scanned) int { return cmp.Compare(a.index, b.index) })
 		mentions := map[string]*mention{}
+		included := 0
 		for _, item := range batch {
 			if !item.include {
 				continue
 			}
+			included++
 			report.Entries = append(report.Entries, item.entry)
 			*texts = append(*texts, item.texts...)
 			for _, src := range item.texts {
 				noteMentions(src.Text, item.entry.Normalized, mentions)
 			}
 		}
-		if ctx.Err() != nil || level >= limit {
-			return nil
+		var next []parsed
+		if ctx.Err() == nil && level < limit {
+			next = schedule(mentions, seen, level+1)
 		}
-		next := schedule(mentions, seen, level+1)
-		if len(next) == 0 {
+		app.Log.Info(fmt.Sprintf("onda %d | entradas: %d | links novos: %d", level, included, len(next)))
+		if ctx.Err() != nil || level >= limit || len(next) == 0 {
 			return nil
 		}
 		current = next
@@ -205,18 +213,25 @@ func runWave(ctx context.Context, app *core.Core, api *tg.Client, items []parsed
 }
 
 func scanItem(ctx context.Context, app *core.Core, api *tg.Client, item parsed) scanned {
+	if app == nil {
+		return scanned{}
+	}
 	if ctx.Err() != nil {
+		app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, item.ok))
 		return scanned{}
 	}
 	if !item.ok {
+		app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
 		return scanned{entry: item.view, include: true}
 	}
+	start := time.Now()
 	view, peer, history, err := resolve(ctx, app, api, item.seed)
-	if err != nil {
-		return scanned{}
-	}
 	view.Depth = item.view.Depth
 	view.From = item.view.From
+	if err != nil {
+		app.Log.Info(operationLine(view, "skipped", 0, time.Since(start), true, true))
+		return scanned{}
+	}
 	var texts []SourceText
 	if history {
 		display := ""
@@ -227,6 +242,11 @@ func scanItem(ctx context.Context, app *core.Core, api *tg.Client, item parsed) 
 		view.MessagesRead = n
 		texts = more
 	}
+	status := "success"
+	if view.Error != "" {
+		status = "failed"
+	}
+	app.Log.Info(operationLine(view, status, len(CollectLinks(texts)), time.Since(start), true, true))
 	return scanned{entry: view, texts: texts, include: true}
 }
 
@@ -258,6 +278,9 @@ func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int)
 
 func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (Entry, tg.InputPeerClass, bool, error) {
 	view := Entry{Input: seed.Input, Normalized: seed.Normalized}
+	if app != nil {
+		app.Log.Info(fmt.Sprintf("resolvendo %s", seed.Input))
+	}
 	if seed.Kind == KindID {
 		peer, ent, err := findDialog(ctx, api, seed)
 		if err != nil {
@@ -273,6 +296,9 @@ func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (En
 		ent.Description = about(ctx, app, api, ent, peer)
 		view.Entity = ent
 		view.Joined = true
+		if app != nil {
+			app.Log.Info(fmt.Sprintf("já participante %s", seed.Input))
+		}
 		return view, peer, true, nil
 	}
 
@@ -343,10 +369,16 @@ func join(ctx context.Context, app *core.Core, api *tg.Client, input string, cha
 		if done != nil {
 			done()
 		}
-		if err == nil || tgerr.Is(err, "USER_ALREADY_PARTICIPANT") {
+		if err == nil {
+			app.Log.Info(fmt.Sprintf("join %s", input))
+			return nil
+		}
+		if tgerr.Is(err, "USER_ALREADY_PARTICIPANT") {
+			app.Log.Info(fmt.Sprintf("já participante %s", input))
 			return nil
 		}
 		last = err
+		app.Log.Info(fmt.Sprintf("join falhou %s: %v", input, err))
 		app.Log.Warn(fmt.Sprintf("semente %s: %v", input, err))
 		if d, ok := tgerr.AsFloodWait(err); ok {
 			if err := app.Wait(ctx, d); err != nil {

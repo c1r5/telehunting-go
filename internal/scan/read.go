@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -31,11 +32,17 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 	var accepted int
 	var texts []SourceText
 	var offsetID int
+	if display != "" {
+		app.Log.Info(fmt.Sprintf("histórico %s | limite: %d", display, max))
+	} else {
+		app.Log.Info(fmt.Sprintf("histórico | limite: %d", max))
+	}
 
 	for accepted < max {
 		if ctx.Err() != nil {
 			return accepted, texts
 		}
+		pageOffset := offsetID
 		res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
 			Peer:     peer,
 			OffsetID: offsetID,
@@ -49,6 +56,7 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 		}
 		msgs := historyMessages(res)
 		if len(msgs) == 0 {
+			app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, 0, accepted))
 			return accepted, texts
 		}
 		for i, msg := range msgs {
@@ -57,6 +65,7 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 			}
 			if i > 0 || offsetID != 0 {
 				if err := pause(ctx, messageGap); err != nil {
+					app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), accepted))
 					return accepted, texts
 				}
 			}
@@ -73,6 +82,7 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 			accepted++
 			texts = append(texts, SourceText{Source: display, Text: text})
 		}
+		app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), accepted))
 		oldest := msgs[len(msgs)-1].ID
 		if oldest == 0 || oldest == offsetID || len(msgs) < 100 {
 			break

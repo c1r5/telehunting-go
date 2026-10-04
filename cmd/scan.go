@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core"
+	"github.com/nxxhx/telehunting-go/core/log"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
@@ -29,6 +31,12 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			if depth < 1 || len(seeds) == 0 {
 				return errUsage
 			}
+			lg := log.New(stderr)
+			start := fmt.Sprintf("scan | depth: %d | sementes: %d", depth, len(seeds))
+			if output != "" {
+				start += " | output: " + output
+			}
+			lg.Info(start)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			report, err := scan.Run(ctx, core.Options{
@@ -45,6 +53,9 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			}
 			if err := writeReport(stdout, output, report); err != nil {
 				return &runError{err: err}
+			}
+			if output != "" {
+				lg.Info("arquivo gravado: " + output)
 			}
 			if report.Valid == 0 {
 				return &runError{err: errors.New("nenhuma semente válida")}
