@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core"
@@ -18,6 +19,7 @@ import (
 func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var seeds []string
 	var depth int
+	var output string
 	command := &cobra.Command{
 		Use:           "scan",
 		SilenceUsage:  true,
@@ -41,9 +43,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			if err != nil {
 				return &runError{err: err}
 			}
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			if err := enc.Encode(report); err != nil {
+			if err := writeReport(stdout, output, report); err != nil {
 				return &runError{err: err}
 			}
 			if report.Valid == 0 {
@@ -54,7 +54,36 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	}
 	command.Flags().IntVar(&depth, "depth", 0, "nível máximo, inclusive")
 	command.Flags().StringArrayVar(&seeds, "seed-channel", nil, "url ou id do canal")
+	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
 	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
 	return command
+}
+
+func writeReport(stdout io.Writer, output string, report scan.Report) error {
+	dst := stdout
+	var file *os.File
+	if output != "" {
+		dir := filepath.Dir(output)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+		}
+		f, err := os.Create(output)
+		if err != nil {
+			return err
+		}
+		file = f
+		dst = f
+	}
+	enc := json.NewEncoder(dst)
+	enc.SetIndent("", "  ")
+	err := enc.Encode(report)
+	if file != nil {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	return err
 }
