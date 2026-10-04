@@ -60,12 +60,30 @@ type parsed struct {
 	view Entry
 }
 
+// Override substitui max e keywords depois que o config foi lido.
+// Max 0 deixa o max carregado. HasKeywords true troca a lista, mesmo vazia.
+type Override struct {
+	Max         int
+	Keywords    []string
+	HasKeywords bool
+}
+
 // Run lê o config, resolve as sementes e os links até o nível pedido.
 // Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, opt core.Options, raw []string, depth int) (Report, error) {
+func Run(ctx context.Context, opt core.Options, raw []string, depth int, over Override) (Report, error) {
 	app, err := core.Open(opt)
 	if err != nil {
 		return Report{}, err
+	}
+	if over.Max > 0 {
+		app.Config.Messages.Limit.Max = over.Max
+	}
+	if over.HasKeywords {
+		words := over.Keywords
+		if words == nil {
+			words = []string{}
+		}
+		app.Config.Messages.Keywords = words
 	}
 
 	seen := map[string]struct{}{}

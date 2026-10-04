@@ -39,7 +39,7 @@ func TestOpen(t *testing.T) {
   "messages": {
     "limit": { "min": 12, "max": 34 },
     "keywords": ["Alpha", "beta"],
-    "links_only": true
+    "links_only": false
   }
 }
 `
@@ -140,7 +140,7 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if app.Config.Messages.Limit.Min != 12 {
+	if app.Config.Messages.Limit.Min != 1 {
 		t.Fatalf("Messages.Limit.Min = %d", app.Config.Messages.Limit.Min)
 	}
 	if app.Config.Messages.Limit.Max != 34 {

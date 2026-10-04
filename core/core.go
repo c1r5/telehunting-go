@@ -29,7 +29,7 @@ type Core struct {
 
 // Open lê config.json em Dir e cria o log.
 // Dir vazio vale ".". Log nil escreve em os.Stderr.
-// Arquivo ausente, JSON inválido ou limite inválido devolvem o erro de config.Load.
+// Arquivo ausente usa o default de config.Load. JSON inválido ou max abaixo de 1 devolvem o erro de config.Load.
 func Open(opt Options) (*Core, error) {
 	w := opt.Log
 	if w == nil {

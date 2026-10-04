@@ -239,6 +239,8 @@ func TestScan(t *testing.T) {
 		{"scan", "--dir", work, "--namespace", "default", "--seed-channel=https://t.me/canal_a"},
 		{"scan", "--dir", work, "--namespace", "default", "--depth", "0", "--seed-channel=https://t.me/canal_a"},
 		{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"},
 	}
 	for _, args := range usageArgs {
 		var stdout, stderr bytes.Buffer
@@ -410,6 +412,45 @@ func TestScan(t *testing.T) {
 		t.Fatalf("stderr sem semente = %q", stderr.String())
 	}
 
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--messages-limit=1",
+		"--keyword=beta, gamma",
+		"--keyword=extra",
+		"--seed-channel=https://t.me/canal_a",
+	}, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("flags código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+	var flagged scan.Report
+	if err := json.Unmarshal(stdout.Bytes(), &flagged); err != nil {
+		t.Fatalf("flags json: %v\n%s", err, stdout.String())
+	}
+	if flagged.Depth != 1 || len(flagged.Entries) != 2 {
+		t.Fatalf("flags entries = %+v", flagged.Entries)
+	}
+	flagA := flagged.Entries[0]
+	if flagA.Normalized != "canal_a" || flagA.Depth != 0 || flagA.MessagesRead != 1 || flagA.Error != "" || !flagA.Joined {
+		t.Fatalf("flags canal a = %+v", flagA)
+	}
+	flagSome := flagged.Entries[1]
+	if flagSome.Input != "https://t.me/some" || flagSome.Normalized != "some" || flagSome.Depth != 1 || flagSome.From != "canal_a" || flagSome.Joined || flagSome.Error != "resolução falhou" {
+		t.Fatalf("flags some = %+v", flagSome)
+	}
+	if len(flagged.Links) != 1 || flagged.Links[0].Normalized != "some" || flagged.Links[0].URL != "https://t.me/some" || flagged.Links[0].Mentions != 1 {
+		t.Fatalf("flags links = %#v", flagged.Links)
+	}
+	for _, entry := range flagged.Entries {
+		if entry.Normalized == "outro" || entry.Normalized == "https://t.me/joinchat/HASH" {
+			t.Fatalf("flags seguiu %s", entry.Normalized)
+		}
+	}
+
 	blockB.Store(true)
 	runCtx, runCancel := context.WithCancel(context.Background())
 	var partial scan.Report
@@ -428,7 +469,7 @@ func TestScan(t *testing.T) {
 			"https://t.me/canal_a",
 			"https://t.me/canal_b",
 			"https://t.me/sumiu",
-		}, 1)
+		}, 1, scan.Override{})
 		close(done)
 	}()
 	select {

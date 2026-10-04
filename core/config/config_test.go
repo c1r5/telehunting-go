@@ -10,11 +10,29 @@ import (
 
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
+
+	missing, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("Load sem arquivo: %v", err)
+	}
+	if missing.Messages.Limit.Min != 1 {
+		t.Fatalf("sem arquivo Min = %d", missing.Messages.Limit.Min)
+	}
+	if missing.Messages.Limit.Max != 100 {
+		t.Fatalf("sem arquivo Max = %d", missing.Messages.Limit.Max)
+	}
+	if len(missing.Messages.Keywords) != 0 {
+		t.Fatalf("sem arquivo Keywords = %#v", missing.Messages.Keywords)
+	}
+	if !missing.Messages.LinksOnly {
+		t.Fatal("sem arquivo LinksOnly false")
+	}
+
 	body := `{
   "messages": {
     "limit": { "min": 12, "max": 34 },
     "keywords": ["Alpha", "beta"],
-    "links_only": true
+    "links_only": false
   }
 }
 `
@@ -34,7 +52,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Messages.Limit.Min != 12 {
+	if cfg.Messages.Limit.Min != 1 {
 		t.Fatalf("Messages.Limit.Min = %d", cfg.Messages.Limit.Min)
 	}
 	if cfg.Messages.Limit.Max != 34 {
