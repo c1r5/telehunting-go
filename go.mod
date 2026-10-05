@@ -3,14 +3,17 @@ module github.com/nxxhx/telehunting-go
 go 1.25.8
 
 require (
+	github.com/c1r5/gormigrate v0.0.0-20260330005138-f6a807fb232a
 	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/gotd/td v0.140.0
 	github.com/iyear/tdl/core v0.20.4
+	github.com/jackc/pgx/v5 v5.7.4
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
 	go.etcd.io/bbolt v1.3.10
 	go.uber.org/zap v1.28.0
 	golang.org/x/term v0.45.0
+	gorm.io/driver/postgres v1.6.0
 	gorm.io/gorm v1.31.1
 )
 
@@ -28,6 +31,9 @@ require (
 	github.com/gotd/ige v0.2.2 // indirect
 	github.com/gotd/neo v0.1.5 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
