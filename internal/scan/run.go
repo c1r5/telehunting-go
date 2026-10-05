@@ -66,6 +66,7 @@ type Override struct {
 	Max         int
 	Keywords    []string
 	HasKeywords bool
+	Continue    bool
 }
 
 // Run lê o config, resolve as sementes e os links até o nível pedido.
@@ -84,6 +85,31 @@ func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Ove
 			words = []string{}
 		}
 		opened.Config.Messages.Keywords = words
+	}
+
+	keywords := append([]string(nil), opened.Config.Messages.Keywords...)
+	if keywords == nil {
+		keywords = []string{}
+	}
+	identity := checkpoint{
+		Depth:       depth,
+		Seeds:       append([]string(nil), raw...),
+		MessagesMax: opened.Config.Messages.Limit.Max,
+		Keywords:    keywords,
+	}
+	if over.Continue {
+		loaded, err := loadCheckpoint()
+		if err != nil {
+			return Report{}, err
+		}
+		if !sameRun(loaded, identity) {
+			return Report{}, errStateMismatch
+		}
+		if loaded.Done || (len(loaded.Pending) == 0 && len(loaded.Reading) == 0) {
+			return reportFrom(loaded), nil
+		}
+		st := &stateStore{cp: loaded}
+		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st)
 	}
 
 	seen := map[string]struct{}{}
@@ -106,6 +132,11 @@ func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Ove
 		valid++
 	}
 
+	st := &stateStore{cp: identity}
+	st.cp.Valid = valid
+	if err := st.advance(0, items, seen); err != nil {
+		return Report{}, err
+	}
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: valid}
 	if valid == 0 {
 		for _, item := range items {
@@ -113,22 +144,36 @@ func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Ove
 			report.Entries = append(report.Entries, item.view)
 		}
 		sortEntries(report.Entries)
+		if err := st.markDone(); err != nil {
+			return Report{}, err
+		}
+		if err := st.saveReport(report.Entries, nil, []Link{}); err != nil {
+			return Report{}, err
+		}
 		return report, nil
 	}
+	return runScan(ctx, opened, items, seen, depth, st)
+}
 
-	var texts []SourceText
-	err = opened.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore) (Report, error) {
+	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
+	err := app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
 		api := client.API()
 		defer func() {
-			report.Links = CollectLinks(texts)
+			entries, texts, reading := st.snapshot()
+			report.Entries = entries
+			all := append(append([]SourceText{}, texts...), reading...)
+			slices.SortStableFunc(all, func(a, b SourceText) int { return cmp.Compare(a.Seq, b.Seq) })
+			report.Links = CollectLinks(all)
 			if report.Links == nil {
 				report.Links = []Link{}
 			}
-			fillDescriptions(ctx, opened, api, report.Links)
+			fillDescriptions(ctx, app, api, report.Links)
 			copyScannedDescriptions(report.Links, report.Entries)
 			sortEntries(report.Entries)
+			_ = st.saveReport(report.Entries, texts, report.Links)
 		}()
-		return walk(ctx, opened, api, items, seen, depth, &report, &texts)
+		return walk(ctx, app, api, items, seen, depth, st)
 	})
 	if err != nil && ctx.Err() == nil {
 		return Report{}, err
@@ -149,40 +194,60 @@ type scanned struct {
 	include bool
 }
 
-func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, report *Report, texts *[]SourceText) error {
-	level := 0
+func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, st *stateStore) error {
+	level := st.level()
 	current := items
 	for {
 		if len(current) == 0 {
-			return nil
+			return st.markDone()
 		}
 		app.Log.Info(fmt.Sprintf("onda %d | alvos: %d", level, len(current)))
-		batch := runWave(ctx, app, api, current)
+		batch := runWave(ctx, app, api, current, st)
 		slices.SortFunc(batch, func(a, b scanned) int { return cmp.Compare(a.index, b.index) })
-		mentions := map[string]*mention{}
 		included := 0
 		for _, item := range batch {
-			if !item.include {
-				continue
+			if item.include {
+				included++
 			}
-			included++
-			report.Entries = append(report.Entries, item.entry)
-			*texts = append(*texts, item.texts...)
-			for _, src := range item.texts {
-				noteMentions(src.Text, item.entry.Normalized, mentions)
-			}
+		}
+		if err := st.takeErr(); err != nil {
+			return err
 		}
 		var next []parsed
 		if ctx.Err() == nil && level < limit {
-			next = schedule(mentions, seen, level+1)
+			entries, texts, _ := st.snapshot()
+			next = schedule(mentionsAt(entries, texts, level), seen, level+1)
 		}
 		app.Log.Info(fmt.Sprintf("onda %d | entradas: %d | links novos: %d", level, included, len(next)))
-		if ctx.Err() != nil || level >= limit || len(next) == 0 {
+		if ctx.Err() != nil {
 			return nil
 		}
-		current = next
+		if level >= limit || len(next) == 0 {
+			return st.markDone()
+		}
 		level++
+		current = next
+		if err := st.advance(level, current, seen); err != nil {
+			return err
+		}
 	}
+}
+
+func mentionsAt(entries []Entry, texts []SourceText, level int) map[string]*mention {
+	at := map[string]struct{}{}
+	for _, entry := range entries {
+		if entry.Depth == level && entry.Normalized != "" {
+			at[entry.Normalized] = struct{}{}
+		}
+	}
+	out := map[string]*mention{}
+	for _, src := range texts {
+		if _, ok := at[src.Parent]; !ok {
+			continue
+		}
+		noteMentions(src.Text, src.Parent, out)
+	}
+	return out
 }
 
 type waveJob struct {
@@ -190,7 +255,7 @@ type waveJob struct {
 	item  parsed
 }
 
-func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed) []scanned {
+func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, st *stateStore) []scanned {
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
@@ -203,7 +268,7 @@ func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed)
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				got := scanItem(ctx, app, api, job.item)
+				got := scanItem(ctx, app, api, job.item, job.index, st)
 				got.index = job.index
 				out <- got
 			}
@@ -230,7 +295,7 @@ func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed)
 	return batch
 }
 
-func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed) scanned {
+func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, index int, st *stateStore) scanned {
 	if app == nil {
 		return scanned{}
 	}
@@ -240,6 +305,7 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed) s
 	}
 	if !item.ok {
 		app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
+		_ = st.finish(item.view, nil)
 		return scanned{entry: item.view, include: true}
 	}
 	start := time.Now()
@@ -256,10 +322,21 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed) s
 		if view.Entity != nil {
 			display = view.Entity.Display
 		}
-		n, more := readHistory(ctx, app, api, peer, display)
+		n, more, done := readHistory(ctx, app, api, peer, display, st.page(view.Normalized), func(cur cursor) {
+			_ = st.savePage(view.Normalized, cur)
+		})
+		if !done {
+			return scanned{}
+		}
 		view.MessagesRead = n
 		texts = more
 	}
+	seq := item.view.Depth*1_000_000 + index
+	for i := range texts {
+		texts[i].Parent = view.Normalized
+		texts[i].Seq = seq
+	}
+	_ = st.finish(view, texts)
 	status := "success"
 	if view.Error != "" {
 		status = "failed"
@@ -398,11 +475,6 @@ func join(ctx context.Context, app *app.Core, api *tg.Client, input string, chan
 		last = err
 		app.Log.Info(fmt.Sprintf("join falhou %s: %v", input, err))
 		app.Log.Warn(fmt.Sprintf("semente %s: %v", input, err))
-		if d, ok := tgerr.AsFloodWait(err); ok {
-			if err := app.Wait(ctx, d); err != nil {
-				return err
-			}
-		}
 	}
 	if last == nil {
 		last = fmt.Errorf("join falhou")
@@ -464,11 +536,6 @@ func importInvite(ctx context.Context, api *tg.Client, hash string) (tg.UpdatesC
 			return upd, nil
 		}
 		last = err
-		if d, ok := tgerr.AsFloodWait(err); ok {
-			if err := pause(ctx, d); err != nil {
-				return nil, err
-			}
-		}
 	}
 	return nil, last
 }

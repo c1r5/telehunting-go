@@ -9,8 +9,10 @@ import (
 
 // SourceText é um texto já aceito e o nome de exibição de quem o citou.
 type SourceText struct {
-	Source string
-	Text   string
+	Source string `json:"source"`
+	Text   string `json:"text"`
+	Parent string `json:"parent,omitempty"`
+	Seq    int    `json:"seq,omitempty"`
 }
 
 // Link é um t.me distinto, com a soma das menções.

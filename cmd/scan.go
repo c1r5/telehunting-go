@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/internal/app"
@@ -25,6 +27,8 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	var output string
 	var messagesLimit int
 	var keywordFlags []string
+	var rateLimit string
+	var resume bool
 	var command *cobra.Command
 	command = &cobra.Command{
 		Use:           "scan",
@@ -46,6 +50,15 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 				over.HasKeywords = true
 				over.Keywords = splitKeywords(keywordFlags)
 			}
+			over.Continue = resume
+			floodWait := 30 * time.Second
+			if command.Flags().Changed("rate-limit") {
+				d, ok := parseRateLimit(rateLimit)
+				if !ok {
+					return errUsage
+				}
+				floodWait = d
+			}
 			lg := log.New(stderr)
 			start := fmt.Sprintf("scan | depth: %d | sementes: %d", depth, len(seeds))
 			if output != "" {
@@ -60,6 +73,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 				Session: session.Options{
 					Dir:       *dir,
 					Namespace: *namespace,
+					Flood:     floodWait,
 					Setup:     setup,
 				},
 			}, seeds, depth, over)
@@ -82,6 +96,8 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	command.Flags().StringArrayVar(&seeds, "seed-channel", nil, "url ou id do canal")
 	command.Flags().IntVar(&messagesLimit, "messages-limit", 0, "máximo de mensagens aceitas")
 	command.Flags().StringArrayVar(&keywordFlags, "keyword", nil, "palavras do filtro, separadas por vírgula")
+	command.Flags().StringVar(&rateLimit, "rate-limit", "", "espera inicial do flood, em segundos")
+	command.Flags().BoolVar(&resume, "continue", false, "retoma o último estado")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
 	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
@@ -114,6 +130,19 @@ func writeReport(stdout io.Writer, output string, report scan.Report) error {
 		}
 	}
 	return err
+}
+
+func parseRateLimit(raw string) (time.Duration, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, "s")
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 10 || n > 60 {
+		return 0, false
+	}
+	return time.Duration(n) * time.Second, true
 }
 
 func splitKeywords(values []string) []string {

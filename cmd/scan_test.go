@@ -26,7 +26,7 @@ import (
 )
 
 func TestScan(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
 	c := cluster.NewCluster(cluster.Options{Logger: zap.NewNop()})
@@ -38,6 +38,8 @@ func TestScan(t *testing.T) {
 	channelNeto := testChannel(6161, 80, "Neto", "neto")
 
 	var joins atomic.Int32
+	var joinsA atomic.Int32
+	var floodBudget atomic.Int32
 	var flight atomic.Int32
 	var maxFlight atomic.Int32
 	secondJoin := make(chan struct{})
@@ -117,6 +119,9 @@ func TestScan(t *testing.T) {
 		if err := got.Decode(req.Buf); err != nil {
 			return err
 		}
+		if ch, ok := got.Channel.(*tg.InputChannel); ok && ch.ChannelID == channelA.ID {
+			joinsA.Add(1)
+		}
 		joins.Add(1)
 		return server.SendErr(req, tgerr.New(400, "USER_ALREADY_PARTICIPANT"))
 	})
@@ -157,6 +162,17 @@ func TestScan(t *testing.T) {
 		id := int64(0)
 		if ch, ok := got.Peer.(*tg.InputPeerChannel); ok {
 			id = ch.ChannelID
+		}
+		if id == channelA.ID {
+			for {
+				left := floodBudget.Load()
+				if left <= 0 {
+					break
+				}
+				if floodBudget.CompareAndSwap(left, left-1) {
+					return server.SendErr(req, tgerr.New(420, "FLOOD_WAIT_45"))
+				}
+			}
 		}
 		peer := &tg.PeerChannel{ChannelID: id}
 		var msgs []tg.MessageClass
@@ -241,6 +257,9 @@ func TestScan(t *testing.T) {
 		{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"},
 		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"},
 		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"},
+		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"},
 	}
 	for _, args := range usageArgs {
 		var stdout, stderr bytes.Buffer
@@ -499,6 +518,219 @@ func TestScan(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("parcial links = %#v", partial.Links)
+	}
+
+	var disk struct {
+		Done    bool         `json:"done"`
+		Entries []scan.Entry `json:"entries"`
+		Pending []struct {
+			Normalized string `json:"normalized"`
+		} `json:"pending"`
+	}
+	saved, err := os.ReadFile("scan-state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(saved, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if disk.Done {
+		t.Fatal("estado concluído")
+	}
+	sawA := false
+	for _, entry := range disk.Entries {
+		if entry.Normalized == "canal_a" && entry.MessagesRead == 2 {
+			sawA = true
+		}
+	}
+	if !sawA {
+		t.Fatalf("estado entries = %+v", disk.Entries)
+	}
+	sawB := false
+	for _, job := range disk.Pending {
+		if job.Normalized == "canal_b" {
+			sawB = true
+		}
+	}
+	if !sawB {
+		t.Fatalf("estado pending = %+v", disk.Pending)
+	}
+
+	blockB.Store(false)
+	cont := []string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--continue",
+		"--seed-channel=https://t.me/canal_a",
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}
+	joinedA := joinsA.Load()
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute(cont, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("continue código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+	if joinsA.Load() != joinedA {
+		t.Fatalf("continue refez canal_a: %d -> %d", joinedA, joinsA.Load())
+	}
+	var resumed scan.Report
+	if err := json.Unmarshal(stdout.Bytes(), &resumed); err != nil {
+		t.Fatalf("continue json: %v\n%s", err, stdout.String())
+	}
+	resumedOrder := []string{"canal_a", "canal_b", "sumiu", "https://t.me/joinchat/HASH", "outro"}
+	if len(resumed.Entries) != len(resumedOrder) {
+		t.Fatalf("continue entries = %+v", resumed.Entries)
+	}
+	for i, norm := range resumedOrder {
+		if resumed.Entries[i].Normalized != norm {
+			t.Fatalf("continue ordem[%d] = %s", i, resumed.Entries[i].Normalized)
+		}
+	}
+	if resumed.Entries[0].MessagesRead != 2 || resumed.Entries[1].MessagesRead != 1 {
+		t.Fatalf("continue leitura = %+v", resumed.Entries[:2])
+	}
+
+	joined := joins.Load()
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute(cont, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("continue de novo código = %d, stderr = %q", code, stderr.String())
+	}
+	if joins.Load() != joined {
+		t.Fatalf("continue de novo joins %d -> %d", joined, joins.Load())
+	}
+
+	joinedA = joinsA.Load()
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--seed-channel=https://t.me/canal_a",
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("do zero código = %d, stderr = %q", code, stderr.String())
+	}
+	if joinsA.Load() <= joinedA {
+		t.Fatalf("do zero joins canal_a = %d, antes %d", joinsA.Load(), joinedA)
+	}
+
+	if err := os.Remove("scan-state.json"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute(cont, &stdout, &stderr, setup)
+	if code != 1 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("estado ausente\n")) {
+		t.Fatalf("ausente código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+
+	if err := os.WriteFile("scan-state.json", []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute(cont, &stdout, &stderr, setup)
+	if code != 1 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("estado inválido\n")) {
+		t.Fatalf("inválido código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--seed-channel=https://t.me/canal_a",
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}, &stdout, &stderr, setup)
+	if code != 0 {
+		t.Fatalf("regrava código = %d, stderr = %q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "2",
+		"--continue",
+		"--seed-channel=https://t.me/canal_a",
+		"--seed-channel=https://t.me/canal_b",
+		"--seed-channel=https://t.me/sumiu",
+	}, &stdout, &stderr, setup)
+	if code != 1 || stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("estado incompatível\n")) {
+		t.Fatalf("incompatível código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+
+	floodBudget.Store(1)
+	stdout.Reset()
+	stderr.Reset()
+	started := time.Now()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--seed-channel=https://t.me/canal_a",
+	}, &stdout, &stderr, setup)
+	elapsed := time.Since(started)
+	if code != 0 {
+		t.Fatalf("flood 30s código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+	if elapsed < 30*time.Second || elapsed >= 45*time.Second {
+		t.Fatalf("flood 30s elapsed = %s", elapsed)
+	}
+	var onceFlood scan.Report
+	if err := json.Unmarshal(stdout.Bytes(), &onceFlood); err != nil {
+		t.Fatalf("flood 30s json: %v\n%s", err, stdout.String())
+	}
+	if len(onceFlood.Entries) < 1 || onceFlood.Entries[0].Normalized != "canal_a" || onceFlood.Entries[0].MessagesRead != 2 {
+		t.Fatalf("flood 30s entries = %+v", onceFlood.Entries)
+	}
+	if floodBudget.Load() != 0 {
+		t.Fatalf("flood 30s sobrou %d", floodBudget.Load())
+	}
+
+	floodBudget.Store(2)
+	stdout.Reset()
+	stderr.Reset()
+	started = time.Now()
+	code = Execute([]string{
+		"scan",
+		"--dir", work,
+		"--namespace", "default",
+		"--depth", "1",
+		"--rate-limit=40s",
+		"--seed-channel=https://t.me/canal_a",
+	}, &stdout, &stderr, setup)
+	elapsed = time.Since(started)
+	if code != 0 {
+		t.Fatalf("flood 40s código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
+	}
+	if elapsed < 100*time.Second || elapsed >= 115*time.Second {
+		t.Fatalf("flood 40s elapsed = %s", elapsed)
+	}
+	var capped scan.Report
+	if err := json.Unmarshal(stdout.Bytes(), &capped); err != nil {
+		t.Fatalf("flood 40s json: %v\n%s", err, stdout.String())
+	}
+	if len(capped.Entries) < 1 || capped.Entries[0].Normalized != "canal_a" || capped.Entries[0].MessagesRead != 2 {
+		t.Fatalf("flood 40s entries = %+v", capped.Entries)
+	}
+	if floodBudget.Load() != 0 {
+		t.Fatalf("flood 40s sobrou %d", floodBudget.Load())
 	}
 }
 
