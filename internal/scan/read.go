@@ -34,7 +34,8 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 		keywords = app.Config.Messages.Keywords
 		linksOnly = app.Config.Messages.LinksOnly
 	}
-	raws, _ := (telegramHistory{app: app, api: api, peer: peer}).Read(ctx, display, max, keywords, linksOnly)
+	history := telegramHistory{app: app, api: api, peer: peer}
+	raws, _ := history.Read(ctx, display, max, keywords, linksOnly)
 	texts := make([]SourceText, 0, len(raws))
 	for _, raw := range raws {
 		texts = append(texts, SourceText{Source: raw.Meta.Source, Text: raw.Text})
