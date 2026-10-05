@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nxxhx/telehunting-go/core/flood"
+	"github.com/nxxhx/telehunting-go/internal/flood"
 )
 
 func TestWait(t *testing.T) {

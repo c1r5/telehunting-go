@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/nxxhx/telehunting-go/core/models"
 )
 
 const (
@@ -31,32 +33,16 @@ type Seed struct {
 }
 
 var (
-	usernameOnly = regexp.MustCompile(`^[a-zA-Z0-9_]{5,}$`)
-	tmeLink      = regexp.MustCompile(`t\.me/(?:joinchat/)?([a-zA-Z0-9_-]+)`)
-	botAPIID     = regexp.MustCompile(`^-100([0-9]+)$`)
-	negativeID   = regexp.MustCompile(`^-([0-9]+)$`)
-	positiveID   = regexp.MustCompile(`^[0-9]+$`)
-	privateC     = regexp.MustCompile(`(?i)^(?:https?://)?t\.me/c/([0-9]+)(?:/[0-9]+)?/?$`)
+	botAPIID   = regexp.MustCompile(`^-100([0-9]+)$`)
+	negativeID = regexp.MustCompile(`^-([0-9]+)$`)
+	positiveID = regexp.MustCompile(`^[0-9]+$`)
+	privateC   = regexp.MustCompile(`(?i)^(?:https?://)?t\.me/c/([0-9]+)(?:/[0-9]+)?/?$`)
 )
 
 // CleanLink aplica a limpeza do plano.
 // Username puro volta igual. Joinchat volta a URL completa. Sem match volta vazio.
 func CleanLink(s string) string {
-	if i := strings.IndexByte(s, ')'); i >= 0 {
-		s = s[:i]
-	}
-	s = strings.TrimSpace(s)
-	if usernameOnly.MatchString(s) {
-		return s
-	}
-	m := tmeLink.FindStringSubmatch(s)
-	if m == nil {
-		return ""
-	}
-	if strings.Contains(s, "joinchat") {
-		return "https://t.me/joinchat/" + m[1]
-	}
-	return m[1]
+	return models.CleanLink(s)
 }
 
 // Parse classifica um valor de --seed-channel.

@@ -1,4 +1,4 @@
-package core_test
+package app_test
 
 import (
 	"bytes"
@@ -19,8 +19,8 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
-	"github.com/nxxhx/telehunting-go/core"
-	coresession "github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/internal/app"
+	coresession "github.com/nxxhx/telehunting-go/internal/session"
 	"go.etcd.io/bbolt"
 	"go.uber.org/zap"
 )
@@ -122,7 +122,7 @@ func TestOpen(t *testing.T) {
 	var buf bytes.Buffer
 	var seenID int
 	var seenHash string
-	app, err := core.Open(core.Options{
+	opened, err := app.Open(app.Options{
 		Dir: dir,
 		Log: &buf,
 		Session: coresession.Options{
@@ -140,28 +140,28 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if app.Config.Messages.Limit.Min != 1 {
-		t.Fatalf("Messages.Limit.Min = %d", app.Config.Messages.Limit.Min)
+	if opened.Config.Messages.Limit.Min != 1 {
+		t.Fatalf("Messages.Limit.Min = %d", opened.Config.Messages.Limit.Min)
 	}
-	if app.Config.Messages.Limit.Max != 34 {
-		t.Fatalf("Messages.Limit.Max = %d", app.Config.Messages.Limit.Max)
+	if opened.Config.Messages.Limit.Max != 34 {
+		t.Fatalf("Messages.Limit.Max = %d", opened.Config.Messages.Limit.Max)
 	}
-	if len(app.Config.Messages.Keywords) != 2 {
-		t.Fatalf("len(Messages.Keywords) = %d", len(app.Config.Messages.Keywords))
+	if len(opened.Config.Messages.Keywords) != 2 {
+		t.Fatalf("len(Messages.Keywords) = %d", len(opened.Config.Messages.Keywords))
 	}
-	if app.Config.Messages.Keywords[0] != "Alpha" {
-		t.Fatalf("Messages.Keywords[0] = %q", app.Config.Messages.Keywords[0])
+	if opened.Config.Messages.Keywords[0] != "Alpha" {
+		t.Fatalf("Messages.Keywords[0] = %q", opened.Config.Messages.Keywords[0])
 	}
-	if app.Config.Messages.Keywords[1] != "beta" {
-		t.Fatalf("Messages.Keywords[1] = %q", app.Config.Messages.Keywords[1])
+	if opened.Config.Messages.Keywords[1] != "beta" {
+		t.Fatalf("Messages.Keywords[1] = %q", opened.Config.Messages.Keywords[1])
 	}
-	if app.Config.Messages.LinksOnly != true {
-		t.Fatalf("Messages.LinksOnly = %v", app.Config.Messages.LinksOnly)
+	if opened.Config.Messages.LinksOnly != true {
+		t.Fatalf("Messages.LinksOnly = %v", opened.Config.Messages.LinksOnly)
 	}
 
 	message := "message"
 	_, callerFile, callerLine, ok := runtime.Caller(0)
-	app.Log.Info(message)
+	opened.Log.Info(message)
 	if !ok {
 		t.Fatal("caller")
 	}
@@ -193,7 +193,7 @@ func TestOpen(t *testing.T) {
 	requested := 45 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		err := app.Wait(context.Background(), requested)
+		err := opened.Wait(context.Background(), requested)
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("err = %v", err)
@@ -208,7 +208,7 @@ func TestOpen(t *testing.T) {
 
 	var fnCalled bool
 	var elapsed time.Duration
-	err = app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+	err = opened.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
 		fnCalled = true
 		if client == nil {
 			t.Fatal("client nil")

@@ -1,4 +1,4 @@
-package core
+package app
 
 import (
 	"context"
@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/gotd/td/telegram"
-	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/flood"
-	"github.com/nxxhx/telehunting-go/core/log"
-	"github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/internal/config"
+	"github.com/nxxhx/telehunting-go/internal/flood"
+	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/internal/session"
 )
 
 // Options reúne o diretório do config.json, o destino do log e a sessão do tdl.

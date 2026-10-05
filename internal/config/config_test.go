@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/internal/config"
 )
 
 func TestLoad(t *testing.T) {

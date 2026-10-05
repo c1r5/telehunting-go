@@ -12,10 +12,10 @@ import (
 	"strings"
 
 	"github.com/gotd/td/telegram"
-	"github.com/nxxhx/telehunting-go/core"
-	"github.com/nxxhx/telehunting-go/core/log"
-	"github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/internal/app"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/scan"
+	"github.com/nxxhx/telehunting-go/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -54,7 +54,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			lg.Info(start)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			report, err := scan.Run(ctx, core.Options{
+			report, err := scan.Run(ctx, app.Options{
 				Dir: ".",
 				Log: stderr,
 				Session: session.Options{
