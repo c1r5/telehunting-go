@@ -19,9 +19,9 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
-	"github.com/nxxhx/telehunting-go/core"
-	coresession "github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/internal/app"
 	"github.com/nxxhx/telehunting-go/internal/scan"
+	coresession "github.com/nxxhx/telehunting-go/internal/session"
 	"go.uber.org/zap"
 )
 
@@ -457,7 +457,7 @@ func TestScan(t *testing.T) {
 	var runErr error
 	done := make(chan struct{})
 	go func() {
-		partial, runErr = scan.Run(runCtx, core.Options{
+		partial, runErr = scan.Run(runCtx, app.Options{
 			Dir: ".",
 			Log: io.Discard,
 			Session: coresession.Options{

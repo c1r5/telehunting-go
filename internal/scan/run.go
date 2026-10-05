@@ -12,7 +12,7 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
-	"github.com/nxxhx/telehunting-go/core"
+	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
 const (
@@ -70,20 +70,20 @@ type Override struct {
 
 // Run lê o config, resolve as sementes e os links até o nível pedido.
 // Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, opt core.Options, raw []string, depth int, over Override) (Report, error) {
-	app, err := core.Open(opt)
+func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Override) (Report, error) {
+	opened, err := app.Open(opt)
 	if err != nil {
 		return Report{}, err
 	}
 	if over.Max > 0 {
-		app.Config.Messages.Limit.Max = over.Max
+		opened.Config.Messages.Limit.Max = over.Max
 	}
 	if over.HasKeywords {
 		words := over.Keywords
 		if words == nil {
 			words = []string{}
 		}
-		app.Config.Messages.Keywords = words
+		opened.Config.Messages.Keywords = words
 	}
 
 	seen := map[string]struct{}{}
@@ -92,16 +92,16 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int, over Ov
 	for _, in := range raw {
 		seed, err := Parse(in)
 		if err != nil {
-			app.Log.Info(fmt.Sprintf("semente inválida: %s", in))
+			opened.Log.Info(fmt.Sprintf("semente inválida: %s", in))
 			items = append(items, parsed{view: Entry{Input: in, Error: ErrInvalid.Error()}})
 			continue
 		}
 		if _, ok := seen[seed.Normalized]; ok {
-			app.Log.Info(fmt.Sprintf("semente repetida: %s", seed.Normalized))
+			opened.Log.Info(fmt.Sprintf("semente repetida: %s", seed.Normalized))
 			continue
 		}
 		seen[seed.Normalized] = struct{}{}
-		app.Log.Info(fmt.Sprintf("semente aceita: %s", seed.Normalized))
+		opened.Log.Info(fmt.Sprintf("semente aceita: %s", seed.Normalized))
 		items = append(items, parsed{seed: seed, ok: true, view: Entry{Input: seed.Input, Normalized: seed.Normalized}})
 		valid++
 	}
@@ -109,7 +109,7 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int, over Ov
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: valid}
 	if valid == 0 {
 		for _, item := range items {
-			app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
+			opened.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
 			report.Entries = append(report.Entries, item.view)
 		}
 		sortEntries(report.Entries)
@@ -117,18 +117,18 @@ func Run(ctx context.Context, opt core.Options, raw []string, depth int, over Ov
 	}
 
 	var texts []SourceText
-	err = app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+	err = opened.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
 		api := client.API()
 		defer func() {
 			report.Links = CollectLinks(texts)
 			if report.Links == nil {
 				report.Links = []Link{}
 			}
-			fillDescriptions(ctx, app, api, report.Links)
+			fillDescriptions(ctx, opened, api, report.Links)
 			copyScannedDescriptions(report.Links, report.Entries)
 			sortEntries(report.Entries)
 		}()
-		return walk(ctx, app, api, items, seen, depth, &report, &texts)
+		return walk(ctx, opened, api, items, seen, depth, &report, &texts)
 	})
 	if err != nil && ctx.Err() == nil {
 		return Report{}, err
@@ -149,7 +149,7 @@ type scanned struct {
 	include bool
 }
 
-func walk(ctx context.Context, app *core.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, report *Report, texts *[]SourceText) error {
+func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, report *Report, texts *[]SourceText) error {
 	level := 0
 	current := items
 	for {
@@ -190,7 +190,7 @@ type waveJob struct {
 	item  parsed
 }
 
-func runWave(ctx context.Context, app *core.Core, api *tg.Client, items []parsed) []scanned {
+func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed) []scanned {
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
@@ -230,7 +230,7 @@ func runWave(ctx context.Context, app *core.Core, api *tg.Client, items []parsed
 	return batch
 }
 
-func scanItem(ctx context.Context, app *core.Core, api *tg.Client, item parsed) scanned {
+func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed) scanned {
 	if app == nil {
 		return scanned{}
 	}
@@ -294,7 +294,7 @@ func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int)
 	return out
 }
 
-func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (Entry, tg.InputPeerClass, bool, error) {
+func resolve(ctx context.Context, app *app.Core, api *tg.Client, seed Seed) (Entry, tg.InputPeerClass, bool, error) {
 	view := Entry{Input: seed.Input, Normalized: seed.Normalized}
 	if app != nil {
 		app.Log.Info(fmt.Sprintf("resolvendo %s", seed.Input))
@@ -371,7 +371,7 @@ func resolve(ctx context.Context, app *core.Core, api *tg.Client, seed Seed) (En
 // The network test uses it to see more than one join in flight.
 var JoinObserver func() func()
 
-func join(ctx context.Context, app *core.Core, api *tg.Client, input string, channel *tg.InputChannel) error {
+func join(ctx context.Context, app *app.Core, api *tg.Client, input string, channel *tg.InputChannel) error {
 	var last error
 	for try := 0; try < joinTries; try++ {
 		if try > 0 {
@@ -574,7 +574,7 @@ func pick(chats []tg.ChatClass, id int64, peer string) (tg.InputPeerClass, *Enti
 	return nil, nil, "", false
 }
 
-func about(ctx context.Context, app *core.Core, api *tg.Client, ent *Entity, peer tg.InputPeerClass) string {
+func about(ctx context.Context, app *app.Core, api *tg.Client, ent *Entity, peer tg.InputPeerClass) string {
 	switch ent.Type {
 	case "channel":
 		full, err := api.ChannelsGetFullChannel(ctx, &tg.InputChannel{

@@ -7,9 +7,9 @@ import (
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
-	"github.com/nxxhx/telehunting-go/core"
 	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/models"
+	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
 const messageGap = 100 * time.Millisecond
@@ -20,12 +20,12 @@ var BeforeHistory func(channelID int64)
 var _ contracts.History = telegramHistory{}
 
 type telegramHistory struct {
-	app  *core.Core
+	app  *app.Core
 	api  *tg.Client
 	peer tg.InputPeerClass
 }
 
-func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.InputPeerClass, display string) (int, []SourceText) {
+func readHistory(ctx context.Context, app *app.Core, api *tg.Client, peer tg.InputPeerClass, display string) (int, []SourceText) {
 	max := 0
 	var keywords []string
 	linksOnly := false
@@ -146,7 +146,7 @@ func historyMessages(res tg.MessagesMessagesClass) []*tg.Message {
 	return out
 }
 
-func fillDescriptions(ctx context.Context, app *core.Core, api *tg.Client, links []Link) {
+func fillDescriptions(ctx context.Context, app *app.Core, api *tg.Client, links []Link) {
 	for i := range links {
 		if ctx.Err() != nil {
 			return
@@ -158,7 +158,7 @@ func fillDescriptions(ctx context.Context, app *core.Core, api *tg.Client, links
 	}
 }
 
-func describe(ctx context.Context, app *core.Core, api *tg.Client, username string) string {
+func describe(ctx context.Context, app *app.Core, api *tg.Client, username string) string {
 	res, err := api.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: username})
 	if err != nil {
 		return ""

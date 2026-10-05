@@ -10,7 +10,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
-	"github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/internal/session"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
