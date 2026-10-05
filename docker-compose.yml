@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: telehunting
+      POSTGRES_PASSWORD: telehunting
+      POSTGRES_DB: telehunting
+    ports:
+      - "5432:5432"
+    volumes:
+      - telehunting-pg:/var/lib/postgresql/data
+
+volumes:
+  telehunting-pg:
