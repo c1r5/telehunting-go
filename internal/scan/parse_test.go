@@ -3,6 +3,8 @@ package scan
 import (
 	"errors"
 	"testing"
+
+	"github.com/nxxhx/telehunting-go/core/models"
 )
 
 func TestParse(t *testing.T) {
@@ -72,5 +74,10 @@ func TestParse(t *testing.T) {
 	}
 	if got := CleanLink("sem match"); got != "" {
 		t.Fatalf("CleanLink vazio = %q", got)
+	}
+	for _, sample := range []string{"canal", "https://t.me/joinchat/HASH", "sem match"} {
+		if got, want := CleanLink(sample), models.CleanLink(sample); got != want {
+			t.Fatalf("CleanLink(%q) = %q, models = %q", sample, got, want)
+		}
 	}
 }

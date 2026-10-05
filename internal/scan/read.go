@@ -3,12 +3,12 @@ package scan
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core"
+	"github.com/nxxhx/telehunting-go/core/models"
 )
 
 const messageGap = 100 * time.Millisecond
@@ -69,18 +69,15 @@ func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.In
 					return accepted, texts
 				}
 			}
-			text := msg.Message
-			if strings.TrimSpace(text) == "" {
-				continue
+			raw := models.RawMessage{
+				Meta: models.MessageMeta{ID: msg.ID, Source: display},
+				Text: msg.Message,
 			}
-			if !allows(text, keywords) {
-				continue
-			}
-			if linksOnly && !hasLink(text) {
+			if !models.Accept(raw, keywords, linksOnly) {
 				continue
 			}
 			accepted++
-			texts = append(texts, SourceText{Source: display, Text: text})
+			texts = append(texts, SourceText{Source: raw.Meta.Source, Text: raw.Text})
 		}
 		app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), accepted))
 		oldest := msgs[len(msgs)-1].ID
@@ -125,28 +122,6 @@ func historyMessages(res tg.MessagesMessagesClass) []*tg.Message {
 		}
 	}
 	return out
-}
-
-func allows(text string, keywords []string) bool {
-	if len(keywords) == 0 {
-		return true
-	}
-	low := strings.ToLower(text)
-	for _, word := range keywords {
-		if word != "" && strings.Contains(low, strings.ToLower(word)) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasLink(text string) bool {
-	for _, raw := range linkFind.FindAllString(text, -1) {
-		if CleanLink(raw) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func fillDescriptions(ctx context.Context, app *core.Core, api *tg.Client, links []Link) {
