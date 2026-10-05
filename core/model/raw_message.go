@@ -59,7 +59,7 @@ type RawMessage struct {
 
 	PeerType  string `gorm:"not null;uniqueIndex:uidx_raw_message,priority:1"`
 	PeerID    int64  `gorm:"not null;uniqueIndex:uidx_raw_message,priority:2"`
-	MessageID int    `gorm:"not null;uniqueIndex:uidx_raw_message,priority:3"`
+	MessageID int32  `gorm:"not null;uniqueIndex:uidx_raw_message,priority:3"`
 
 	Constructor string `gorm:"not null"`
 
@@ -80,15 +80,15 @@ type RawMessage struct {
 	Pinned        bool `gorm:"not null;default:false"`
 	Noforwards    bool `gorm:"not null;default:false"`
 
-	ReplyToMessageID  *int
+	ReplyToMessageID  *int32
 	FwdFromPeerType   *string
 	FwdFromPeerID     *int64
-	FwdFromMessageID  *int
+	FwdFromMessageID  *int32
 	FwdDate           *int64
 	ViaBotID          *int64
 	GroupedID         *int64
-	Views             *int
-	Forwards          *int
+	Views             *int32
+	Forwards          *int32
 	PostAuthor        *string
 	MediaConstructor  *string
 	ActionConstructor *string
@@ -101,7 +101,7 @@ type RawMessage struct {
 	SeedNormalized  string `gorm:"not null;index:idx_raw_messages_seed_normalized"`
 	EntryInput      string `gorm:"not null"`
 	EntryNormalized string `gorm:"not null"`
-	EntryDepth      int    `gorm:"not null"`
+	EntryDepth      int32  `gorm:"not null"`
 	EntryFrom       string
 	Path            JSON `gorm:"type:jsonb;not null"`
 	EntryEntityID   *int64
