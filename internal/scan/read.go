@@ -8,6 +8,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core"
+	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/models"
 )
 
@@ -16,77 +17,97 @@ const messageGap = 100 * time.Millisecond
 // BeforeHistory runs before messages.getHistory. The network test blocks one chat here.
 var BeforeHistory func(channelID int64)
 
+var _ contracts.History = telegramHistory{}
+
+type telegramHistory struct {
+	app  *core.Core
+	api  *tg.Client
+	peer tg.InputPeerClass
+}
+
 func readHistory(ctx context.Context, app *core.Core, api *tg.Client, peer tg.InputPeerClass, display string) (int, []SourceText) {
-	if peer == nil || app == nil {
-		return 0, nil
+	max := 0
+	var keywords []string
+	linksOnly := false
+	if app != nil {
+		max = app.Config.Messages.Limit.Max
+		keywords = app.Config.Messages.Keywords
+		linksOnly = app.Config.Messages.LinksOnly
+	}
+	raws, _ := (telegramHistory{app: app, api: api, peer: peer}).Read(ctx, display, max, keywords, linksOnly)
+	texts := make([]SourceText, 0, len(raws))
+	for _, raw := range raws {
+		texts = append(texts, SourceText{Source: raw.Meta.Source, Text: raw.Text})
+	}
+	return len(texts), texts
+}
+
+func (h telegramHistory) Read(ctx context.Context, source string, limit int, keywords []string, linksOnly bool) ([]models.RawMessage, error) {
+	if h.peer == nil || h.app == nil {
+		return nil, nil
 	}
 	if BeforeHistory != nil {
-		BeforeHistory(historyChannel(peer))
+		BeforeHistory(historyChannel(h.peer))
 	}
 	if ctx.Err() != nil {
-		return 0, nil
+		return nil, nil
 	}
-	max := app.Config.Messages.Limit.Max
-	keywords := app.Config.Messages.Keywords
-	linksOnly := app.Config.Messages.LinksOnly
-	var accepted int
-	var texts []SourceText
+	var accepted []models.RawMessage
 	var offsetID int
-	if display != "" {
-		app.Log.Info(fmt.Sprintf("histórico %s | limite: %d", display, max))
+	if source != "" {
+		h.app.Log.Info(fmt.Sprintf("histórico %s | limite: %d", source, limit))
 	} else {
-		app.Log.Info(fmt.Sprintf("histórico | limite: %d", max))
+		h.app.Log.Info(fmt.Sprintf("histórico | limite: %d", limit))
 	}
 
-	for accepted < max {
+	for len(accepted) < limit {
 		if ctx.Err() != nil {
-			return accepted, texts
+			return accepted, nil
 		}
 		pageOffset := offsetID
-		res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-			Peer:     peer,
+		res, err := h.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+			Peer:     h.peer,
 			OffsetID: offsetID,
 			Limit:    100,
 		})
 		if err != nil {
 			if d, ok := tgerr.AsFloodWait(err); ok {
-				_ = app.Wait(ctx, d)
+				_ = h.app.Wait(ctx, d)
 			}
-			return accepted, texts
+			return accepted, nil
 		}
 		msgs := historyMessages(res)
 		if len(msgs) == 0 {
-			app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, 0, accepted))
-			return accepted, texts
+			h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, 0, len(accepted)))
+			return accepted, nil
 		}
 		for i, msg := range msgs {
-			if accepted >= max {
+			if len(accepted) >= limit {
 				break
 			}
 			if i > 0 || offsetID != 0 {
 				if err := pause(ctx, messageGap); err != nil {
-					app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), accepted))
-					return accepted, texts
+					h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), len(accepted)))
+					return accepted, nil
 				}
 			}
 			raw := models.RawMessage{
-				Meta: models.MessageMeta{ID: msg.ID, Source: display},
+				Meta: models.MessageMeta{ID: msg.ID, Source: source},
 				Text: msg.Message,
 			}
 			if !models.Accept(raw, keywords, linksOnly) {
 				continue
 			}
-			accepted++
-			texts = append(texts, SourceText{Source: raw.Meta.Source, Text: raw.Text})
+			accepted = append(accepted, raw)
 		}
-		app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), accepted))
+		h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), len(accepted)))
 		oldest := msgs[len(msgs)-1].ID
 		if oldest == 0 || oldest == offsetID || len(msgs) < 100 {
 			break
 		}
 		offsetID = oldest
 	}
-	return accepted, texts
+	return accepted, nil
 }
 
 func historyChannel(peer tg.InputPeerClass) int64 {
