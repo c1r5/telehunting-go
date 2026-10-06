@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/internal/session"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -26,17 +27,33 @@ type account struct {
 
 func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var asJSON bool
-	command := &cobra.Command{
+	var command *cobra.Command
+	command = &cobra.Command{
 		Use:           "status",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			err := runStatus(context.Background(), stdout, session.Options{
-				Dir:       *dir,
-				Namespace: *namespace,
-				Setup:     setup,
-			}, asJSON)
+			cfg := &config.Config{}
+			if command.Flags().Changed("dir") {
+				cfg.Flag.Dir = dir
+			}
+			if command.Flags().Changed("namespace") {
+				cfg.Flag.Namespace = namespace
+			}
+			if command.Flags().Changed("json") {
+				v := asJSON
+				cfg.Flag.JSON = &v
+			}
+			cfg, err := config.FromFlags(cfg)
+			if err != nil {
+				return err
+			}
+			cfg, err = config.NewConfig(cfg)
+			if err != nil {
+				return err
+			}
+			err = runStatus(context.Background(), stdout, cfg, setup)
 			if err != nil {
 				return &runError{err: err}
 			}
@@ -49,9 +66,14 @@ func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string,
 	return command
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, opt session.Options, asJSON bool) error {
+func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *telegram.Options)) error {
 	var user *tg.User
-	err := session.Run(ctx, opt, func(ctx context.Context, client *telegram.Client) error {
+	err := session.Run(ctx, session.Options{
+		Dir:       cfg.Dir,
+		Namespace: cfg.Namespace,
+		Flood:     cfg.RateLimit,
+		Setup:     setup,
+	}, func(ctx context.Context, client *telegram.Client) error {
 		u, err := client.Self(ctx)
 		if err != nil {
 			return err
@@ -60,7 +82,7 @@ func runStatus(ctx context.Context, stdout io.Writer, opt session.Options, asJSO
 		return nil
 	})
 	if err != nil {
-		if unauthorized(err) && !asJSON {
+		if unauthorized(err) && !cfg.JSON {
 			return writeText(stdout, account{}, false)
 		}
 		return err
@@ -77,7 +99,7 @@ func runStatus(ctx context.Context, stdout io.Writer, opt session.Options, asJSO
 		Phone:     phone,
 		Bot:       user.Bot,
 	}
-	if asJSON {
+	if cfg.JSON {
 		return writeAccount(stdout, a)
 	}
 	return writeText(stdout, a, true)

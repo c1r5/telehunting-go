@@ -19,9 +19,8 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
-	"github.com/nxxhx/telehunting-go/internal/app"
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/internal/scan"
-	coresession "github.com/nxxhx/telehunting-go/internal/session"
 	"go.uber.org/zap"
 )
 
@@ -251,21 +250,24 @@ func TestScan(t *testing.T) {
 		opts.DCList = c.List()
 		opts.Logger = zap.NewNop()
 	}
-	usageArgs := [][]string{
-		{"scan", "--dir", work, "--namespace", "default", "--seed-channel=https://t.me/canal_a"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "0", "--seed-channel=https://t.me/canal_a"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"},
-		{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"},
+	usageArgs := []struct {
+		args   []string
+		stderr string
+	}{
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "0", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"}, "messages.limit.max\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"}, usageText},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"}, "rate_limit\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"}, "rate_limit\n"},
+		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"}, "rate_limit\n"},
 	}
-	for _, args := range usageArgs {
+	for _, item := range usageArgs {
 		var stdout, stderr bytes.Buffer
-		code := Execute(args, &stdout, &stderr, setup)
-		if code != 1 || stdout.Len() != 0 || stderr.String() != usageText {
-			t.Fatalf("uso %#v código = %d, stderr = %q, stdout = %s", args, code, stderr.String(), stdout.String())
+		code := Execute(item.args, &stdout, &stderr, setup)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != item.stderr {
+			t.Fatalf("uso %#v código = %d, stderr = %q, stdout = %s", item.args, code, stderr.String(), stdout.String())
 		}
 	}
 
@@ -427,7 +429,7 @@ func TestScan(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout sem semente = %s", stdout.String())
 	}
-	if stderr.String() != usageText {
+	if stderr.String() != "depth\n" {
 		t.Fatalf("stderr sem semente = %q", stderr.String())
 	}
 
@@ -476,18 +478,27 @@ func TestScan(t *testing.T) {
 	var runErr error
 	done := make(chan struct{})
 	go func() {
-		partial, runErr = scan.Run(runCtx, app.Options{
-			Log: io.Discard,
-			Session: coresession.Options{
-				Dir:       work,
-				Namespace: "default",
-				Setup:     setup,
-			},
-		}, []string{
+		file, fileErr := config.FromFile()
+		if fileErr != nil {
+			runErr = fileErr
+			close(done)
+			return
+		}
+		file.Dir = work
+		file.Namespace = "default"
+		file.Depth = 1
+		file.Seeds = []string{
 			"https://t.me/canal_a",
 			"https://t.me/canal_b",
 			"https://t.me/sumiu",
-		}, 1, scan.Override{})
+		}
+		ready, fileErr := config.NewConfig(file)
+		if fileErr != nil {
+			runErr = fileErr
+			close(done)
+			return
+		}
+		partial, runErr = scan.Run(runCtx, ready, io.Discard, setup)
 		close(done)
 	}()
 	select {

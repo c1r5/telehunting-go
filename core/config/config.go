@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -114,12 +115,118 @@ func FromFile() (*Config, error) {
 	return cfg, nil
 }
 
+// FromFlags aplica Flag em cfg, valida e devolve o mesmo ponteiro.
+// Ponteiro nil em Flag deixa o campo limpo como está. RateLimit 0 permanece 0.
+func FromFlags(cfg *Config) (*Config, error) {
+	if cfg == nil {
+		cfg = fresh()
+	}
+	f := cfg.Flag
+	if f.Depth != nil && *f.Depth < 1 {
+		return nil, &FieldError{Field: "depth"}
+	}
+	seeds := trimList(f.Seeds)
+	if f.HasSeeds && len(seeds) == 0 {
+		return nil, &FieldError{Field: "seed_channel"}
+	}
+	max := cfg.Messages.Limit.Max
+	if f.MessagesLimit != nil {
+		if *f.MessagesLimit < 1 {
+			return nil, &FieldError{Field: "messages.limit.max"}
+		}
+		max = *f.MessagesLimit
+	}
+	keywords := cfg.Messages.Keywords
+	if f.HasKeywords {
+		keywords = splitKeywords(f.Keywords)
+	}
+	rate := cfg.RateLimit
+	if f.RateLimit != nil {
+		parsed, ok := parseRateLimit(*f.RateLimit)
+		if !ok {
+			return nil, &FieldError{Field: "rate_limit"}
+		}
+		rate = parsed
+	}
+	if f.Depth != nil {
+		cfg.Depth = *f.Depth
+	}
+	if f.HasSeeds {
+		cfg.Seeds = seeds
+	}
+	cfg.Messages.Limit.Max = max
+	if f.HasKeywords {
+		cfg.Messages.Keywords = keywords
+	}
+	cfg.RateLimit = rate
+	if f.Continue != nil {
+		cfg.Continue = *f.Continue
+	}
+	if f.Dir != nil {
+		cfg.Dir = *f.Dir
+	}
+	if f.Namespace != nil {
+		cfg.Namespace = *f.Namespace
+	}
+	if f.Output != nil {
+		cfg.Output = *f.Output
+	}
+	if f.JSON != nil {
+		cfg.JSON = *f.JSON
+	}
+	cfg.Flag = Flag{}
+	return cfg, nil
+}
+
 // NewConfig devolve o ponteiro limpo que o runner recebe.
+// Flag ainda preenchido passa por FromFlags.
 func NewConfig(cfg *Config) (*Config, error) {
 	if cfg == nil {
 		cfg = fresh()
 	}
+	if flagTouched(cfg.Flag) {
+		return FromFlags(cfg)
+	}
 	return cfg, nil
+}
+
+func flagTouched(f Flag) bool {
+	return f.MessagesLimit != nil ||
+		f.HasKeywords ||
+		f.RateLimit != nil ||
+		f.Continue != nil ||
+		f.Dir != nil ||
+		f.Namespace != nil ||
+		f.Depth != nil ||
+		f.HasSeeds ||
+		f.Output != nil ||
+		f.JSON != nil
+}
+
+func splitKeywords(values []string) []string {
+	out := []string{}
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
+func parseRateLimit(raw string) (time.Duration, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, "s")
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 10 || n > 60 {
+		return 0, false
+	}
+	return time.Duration(n) * time.Second, true
 }
 
 func trimList(in []string) []string {
