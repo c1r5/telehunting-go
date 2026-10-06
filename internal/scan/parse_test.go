@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nxxhx/telehunting-go/core/models"
+	"github.com/nxxhx/telehunting-go/core/model"
 )
 
 func TestParse(t *testing.T) {
@@ -76,7 +76,7 @@ func TestParse(t *testing.T) {
 		t.Fatalf("CleanLink vazio = %q", got)
 	}
 	for _, sample := range []string{"canal", "https://t.me/joinchat/HASH", "sem match"} {
-		if got, want := CleanLink(sample), models.CleanLink(sample); got != want {
+		if got, want := CleanLink(sample), model.CleanLink(sample); got != want {
 			t.Fatalf("CleanLink(%q) = %q, models = %q", sample, got, want)
 		}
 	}

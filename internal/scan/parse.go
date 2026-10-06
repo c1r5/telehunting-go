@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nxxhx/telehunting-go/core/models"
+	"github.com/nxxhx/telehunting-go/core/model"
 )
 
 const (
@@ -42,7 +42,7 @@ var (
 // CleanLink aplica a limpeza do plano.
 // Username puro volta igual. Joinchat volta a URL completa. Sem match volta vazio.
 func CleanLink(s string) string {
-	return models.CleanLink(s)
+	return model.CleanLink(s)
 }
 
 // Parse classifica um valor de --seed-channel.

@@ -1,9 +1,9 @@
-package models
+package model
 
 import "testing"
 
-func TestRawMessage(t *testing.T) {
-	got := RawMessage{
+func TestMessage(t *testing.T) {
+	got := Message{
 		Meta: MessageMeta{ID: 10, Source: "canal"},
 		Text: "https://t.me/exemplo",
 	}

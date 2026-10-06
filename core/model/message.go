@@ -1,4 +1,4 @@
-package models
+package model
 
 // MessageMeta identifica a mensagem lida e o chat de onde ela veio.
 // ID é o id da mensagem no Telegram. Source é o nome de exibição desse chat.
@@ -7,8 +7,8 @@ type MessageMeta struct {
 	Source string
 }
 
-// RawMessage é o texto capturado, antes do filtro de aceitação.
-type RawMessage struct {
+// Message é o texto capturado, antes do filtro de aceitação.
+type Message struct {
 	Meta MessageMeta
 	Text string
 }

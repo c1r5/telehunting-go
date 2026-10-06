@@ -1,4 +1,4 @@
-package models
+package model
 
 import (
 	"reflect"
@@ -6,7 +6,7 @@ import (
 )
 
 func TestAccept(t *testing.T) {
-	in := []RawMessage{
+	in := []Message{
 		{Meta: MessageMeta{ID: 1, Source: "canal"}, Text: "   "},
 		{Meta: MessageMeta{ID: 2, Source: "canal"}, Text: "beta sem link"},
 		{Meta: MessageMeta{ID: 3, Source: "canal"}, Text: "alpha solto"},
@@ -14,8 +14,8 @@ func TestAccept(t *testing.T) {
 		{Meta: MessageMeta{ID: 5, Source: "canal"}, Text: "https://t.me/outro"},
 	}
 
-	kept := func(keywords []string, linksOnly bool) []RawMessage {
-		var out []RawMessage
+	kept := func(keywords []string, linksOnly bool) []Message {
+		var out []Message
 		for _, raw := range in {
 			if Accept(raw, keywords, linksOnly) {
 				out = append(out, raw)
@@ -24,13 +24,13 @@ func TestAccept(t *testing.T) {
 		return out
 	}
 
-	if got := kept([]string{"alpha"}, true); !reflect.DeepEqual(got, []RawMessage{in[3]}) {
+	if got := kept([]string{"alpha"}, true); !reflect.DeepEqual(got, []Message{in[3]}) {
 		t.Fatalf("keywords e link = %+v", got)
 	}
-	if got := kept([]string{}, true); !reflect.DeepEqual(got, []RawMessage{in[3], in[4]}) {
+	if got := kept([]string{}, true); !reflect.DeepEqual(got, []Message{in[3], in[4]}) {
 		t.Fatalf("sem keywords = %+v", got)
 	}
-	if got := kept([]string{"alpha"}, false); !reflect.DeepEqual(got, []RawMessage{in[2], in[3]}) {
+	if got := kept([]string{"alpha"}, false); !reflect.DeepEqual(got, []Message{in[2], in[3]}) {
 		t.Fatalf("sem links_only = %+v", got)
 	}
 }

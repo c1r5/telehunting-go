@@ -1,4 +1,4 @@
-package models
+package model
 
 import "strings"
 
@@ -6,7 +6,7 @@ import "strings"
 // Texto vazio fica de fora. Keywords vazia aceita o resto.
 // Com keywords, o texto precisa conter uma delas, sem diferenciar maiúsculas.
 // linksOnly exige um t.me que CleanLink reconheça.
-func Accept(raw RawMessage, keywords []string, linksOnly bool) bool {
+func Accept(raw Message, keywords []string, linksOnly bool) bool {
 	if strings.TrimSpace(raw.Text) == "" {
 		return false
 	}

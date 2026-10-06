@@ -7,7 +7,7 @@ import (
 
 	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/contracts"
-	"github.com/nxxhx/telehunting-go/core/models"
+	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
@@ -38,12 +38,12 @@ func readHistory(ctx context.Context, app *app.Core, api *tg.Client, peer tg.Inp
 	return n, texts, done
 }
 
-func (h telegramHistory) Read(ctx context.Context, source string, limit int, keywords []string, linksOnly bool) ([]models.RawMessage, error) {
+func (h telegramHistory) Read(ctx context.Context, source string, limit int, keywords []string, linksOnly bool) ([]model.Message, error) {
 	raws, _, _, _ := h.pull(ctx, source, limit, keywords, linksOnly, cursor{}, nil)
 	return raws, nil
 }
 
-func (h telegramHistory) pull(ctx context.Context, source string, limit int, keywords []string, linksOnly bool, start cursor, onPage func(cursor)) ([]models.RawMessage, []SourceText, int, bool) {
+func (h telegramHistory) pull(ctx context.Context, source string, limit int, keywords []string, linksOnly bool, start cursor, onPage func(cursor)) ([]model.Message, []SourceText, int, bool) {
 	if h.peer == nil || h.app == nil {
 		return nil, nil, 0, true
 	}
@@ -53,7 +53,7 @@ func (h telegramHistory) pull(ctx context.Context, source string, limit int, key
 	texts := append([]SourceText(nil), start.Texts...)
 	n := start.Accepted
 	offsetID := start.OffsetID
-	var raws []models.RawMessage
+	var raws []model.Message
 	if ctx.Err() != nil {
 		return raws, texts, n, false
 	}
@@ -69,7 +69,7 @@ func (h telegramHistory) pull(ctx context.Context, source string, limit int, key
 		}
 		pageN := n
 		pageTexts := append([]SourceText(nil), texts...)
-		pageRaws := append([]models.RawMessage(nil), raws...)
+		pageRaws := append([]model.Message(nil), raws...)
 		pageOffset := offsetID
 		res, err := h.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
 			Peer:     h.peer,
@@ -97,11 +97,11 @@ func (h telegramHistory) pull(ctx context.Context, source string, limit int, key
 					return pageRaws, pageTexts, pageN, false
 				}
 			}
-			raw := models.RawMessage{
-				Meta: models.MessageMeta{ID: msg.ID, Source: source},
+			raw := model.Message{
+				Meta: model.MessageMeta{ID: msg.ID, Source: source},
 				Text: msg.Message,
 			}
-			if !models.Accept(raw, keywords, linksOnly) {
+			if !model.Accept(raw, keywords, linksOnly) {
 				continue
 			}
 			n++
