@@ -19,8 +19,8 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
+	coresession "github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
-	coresession "github.com/nxxhx/telehunting-go/internal/session"
 	"go.etcd.io/bbolt"
 	"go.uber.org/zap"
 )
@@ -208,7 +208,7 @@ func TestOpen(t *testing.T) {
 
 	var fnCalled bool
 	var elapsed time.Duration
-	err = opened.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+	err = opened.Run(ctx, func(ctx context.Context, client coresession.Client) error {
 		fnCalled = true
 		if client == nil {
 			t.Fatal("client nil")

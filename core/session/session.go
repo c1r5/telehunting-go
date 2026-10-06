@@ -50,9 +50,28 @@ type Options struct {
 	Setup func(appID int, appHash string, opts *telegram.Options)
 }
 
+// Client é o port que sai da sessão.
+type Client interface {
+	Self(ctx context.Context) (*tg.User, error)
+	API() *tg.Client
+}
+
+type gotdClient struct {
+	raw *telegram.Client
+}
+
+func (g gotdClient) Self(ctx context.Context) (*tg.User, error) {
+	return g.raw.Self(ctx)
+}
+
+func (g gotdClient) API() *tg.Client {
+	return g.raw.API()
+}
+
 // Run abre o cliente com a sessão já gravada e chama fn.
 // Arquivo, bucket ou chave ausente devolvem erro. Run não cria sessão.
-func Run(ctx context.Context, opt Options, fn func(context.Context, *telegram.Client) error) error {
+// Setup, quando existe, recebe as opções depois de montadas e antes de telegram.NewClient.
+func Run(ctx context.Context, opt Options, fn func(context.Context, Client) error) error {
 	if fn == nil {
 		return fmt.Errorf("fn nil")
 	}
@@ -105,7 +124,7 @@ func Run(ctx context.Context, opt Options, fn func(context.Context, *telegram.Cl
 		if !status.Authorized {
 			return fmt.Errorf("sessão não autorizada")
 		}
-		return fn(ctx, client)
+		return fn(ctx, gotdClient{raw: client})
 	})
 }
 

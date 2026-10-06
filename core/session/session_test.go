@@ -104,7 +104,7 @@ func TestRun(t *testing.T) {
 			opts.DCList = c.List()
 			opts.Logger = zap.NewNop()
 		},
-	}, func(ctx context.Context, client *telegram.Client) error {
+	}, func(ctx context.Context, client Client) error {
 		fnCalled = true
 		if client == nil {
 			t.Fatal("client nil")

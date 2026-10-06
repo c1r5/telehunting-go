@@ -6,11 +6,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/flood"
 	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/session"
 )
 
 // Options reúne o destino do log e a sessão do tdl.
@@ -56,6 +55,6 @@ func (c *Core) Wait(ctx context.Context, requested time.Duration) error {
 }
 
 // Run abre a sessão já gravada e chama fn.
-func (c *Core) Run(ctx context.Context, fn func(context.Context, *telegram.Client) error) error {
+func (c *Core) Run(ctx context.Context, fn func(context.Context, session.Client) error) error {
 	return session.Run(ctx, c.session, fn)
 }

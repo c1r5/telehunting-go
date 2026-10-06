@@ -14,8 +14,8 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
-	"github.com/nxxhx/telehunting-go/internal/session"
 )
 
 const (
@@ -159,7 +159,7 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 
 func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
-	err := app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+	err := app.Run(ctx, func(ctx context.Context, client session.Client) error {
 		api := client.API()
 		defer func() {
 			entries, texts, reading := st.snapshot()

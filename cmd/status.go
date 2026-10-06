@@ -11,7 +11,7 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/internal/session"
+	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -73,7 +73,7 @@ func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup 
 		Namespace: cfg.Namespace,
 		Flood:     cfg.RateLimit,
 		Setup:     setup,
-	}, func(ctx context.Context, client *telegram.Client) error {
+	}, func(ctx context.Context, client session.Client) error {
 		u, err := client.Self(ctx)
 		if err != nil {
 			return err
