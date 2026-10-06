@@ -9,15 +9,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/gotd/td/telegram"
-	"github.com/nxxhx/telehunting-go/internal/app"
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/scan"
-	"github.com/nxxhx/telehunting-go/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -36,55 +32,65 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			if depth < 1 || len(seeds) == 0 {
-				return errUsage
+			cfg, err := config.FromFile()
+			if err != nil {
+				return err
 			}
-			over := scan.Override{}
 			if command.Flags().Changed("messages-limit") {
-				if messagesLimit < 1 {
-					return errUsage
-				}
-				over.Max = messagesLimit
+				v := messagesLimit
+				cfg.Flag.MessagesLimit = &v
 			}
 			if command.Flags().Changed("keyword") {
-				over.HasKeywords = true
-				over.Keywords = splitKeywords(keywordFlags)
+				cfg.Flag.HasKeywords = true
+				cfg.Flag.Keywords = append([]string(nil), keywordFlags...)
 			}
-			over.Continue = resume
-			floodWait := 30 * time.Second
 			if command.Flags().Changed("rate-limit") {
-				d, ok := parseRateLimit(rateLimit)
-				if !ok {
-					return errUsage
-				}
-				floodWait = d
+				v := rateLimit
+				cfg.Flag.RateLimit = &v
+			}
+			if command.Flags().Changed("continue") {
+				v := resume
+				cfg.Flag.Continue = &v
+			}
+			if command.Flags().Changed("dir") {
+				cfg.Flag.Dir = dir
+			}
+			if command.Flags().Changed("namespace") {
+				cfg.Flag.Namespace = namespace
+			}
+			if command.Flags().Changed("output") {
+				v := output
+				cfg.Flag.Output = &v
+			}
+			d := depth
+			cfg.Flag.Depth = &d
+			cfg.Flag.HasSeeds = true
+			cfg.Flag.Seeds = append([]string(nil), seeds...)
+			cfg, err = config.FromFlags(cfg)
+			if err != nil {
+				return err
+			}
+			cfg, err = config.NewConfig(cfg)
+			if err != nil {
+				return err
 			}
 			lg := log.New(stderr)
-			start := fmt.Sprintf("scan | depth: %d | sementes: %d", depth, len(seeds))
-			if output != "" {
-				start += " | output: " + output
+			start := fmt.Sprintf("scan | depth: %d | sementes: %d", cfg.Depth, len(cfg.Seeds))
+			if cfg.Output != "" {
+				start += " | output: " + cfg.Output
 			}
 			lg.Info(start)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			report, err := scan.Run(ctx, app.Options{
-				Dir: ".",
-				Log: stderr,
-				Session: session.Options{
-					Dir:       *dir,
-					Namespace: *namespace,
-					Flood:     floodWait,
-					Setup:     setup,
-				},
-			}, seeds, depth, over)
+			report, err := scan.Run(ctx, cfg, stderr, setup)
 			if err != nil {
 				return &runError{err: err}
 			}
-			if err := writeReport(stdout, output, report); err != nil {
+			if err := writeReport(stdout, cfg.Output, report); err != nil {
 				return &runError{err: err}
 			}
-			if output != "" {
-				lg.Info("arquivo gravado: " + output)
+			if cfg.Output != "" {
+				lg.Info("arquivo gravado: " + cfg.Output)
 			}
 			if report.Valid == 0 {
 				return &runError{err: errors.New("nenhuma semente válida")}
@@ -130,30 +136,4 @@ func writeReport(stdout io.Writer, output string, report scan.Report) error {
 		}
 	}
 	return err
-}
-
-func parseRateLimit(raw string) (time.Duration, bool) {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimSuffix(s, "s")
-	if s == "" || strings.Trim(s, "0123456789") != "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 10 || n > 60 {
-		return 0, false
-	}
-	return time.Duration(n) * time.Second, true
-}
-
-func splitKeywords(values []string) []string {
-	out := []string{}
-	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				out = append(out, part)
-			}
-		}
-	}
-	return out
 }

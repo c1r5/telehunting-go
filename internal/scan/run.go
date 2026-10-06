@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
@@ -60,32 +63,31 @@ type parsed struct {
 	view Entry
 }
 
-// Override substitui max e keywords depois que o config foi lido.
-// Max 0 deixa o max carregado. HasKeywords true troca a lista, mesmo vazia.
-type Override struct {
-	Max         int
-	Keywords    []string
-	HasKeywords bool
-	Continue    bool
-}
-
-// Run lê o config, resolve as sementes e os links até o nível pedido.
-// Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Override) (Report, error) {
-	opened, err := app.Open(opt)
+// Run resolve as sementes e os links até o nível pedido.
+// cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
+func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options)) (Report, error) {
+	if cfg == nil {
+		return Report{}, fmt.Errorf("config nil")
+	}
+	flood := cfg.RateLimit
+	if flood == 0 {
+		flood = 30 * time.Second
+	}
+	opened, err := app.Open(app.Options{
+		Log: log,
+		Session: session.Options{
+			Dir:       cfg.Dir,
+			Namespace: cfg.Namespace,
+			Flood:     flood,
+			Setup:     setup,
+		},
+	})
 	if err != nil {
 		return Report{}, err
 	}
-	if over.Max > 0 {
-		opened.Config.Messages.Limit.Max = over.Max
-	}
-	if over.HasKeywords {
-		words := over.Keywords
-		if words == nil {
-			words = []string{}
-		}
-		opened.Config.Messages.Keywords = words
-	}
+	opened.Config = *cfg
+	raw := append([]string(nil), cfg.Seeds...)
+	depth := cfg.Depth
 
 	keywords := append([]string(nil), opened.Config.Messages.Keywords...)
 	if keywords == nil {
@@ -97,7 +99,7 @@ func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Ove
 		MessagesMax: opened.Config.Messages.Limit.Max,
 		Keywords:    keywords,
 	}
-	if over.Continue {
+	if cfg.Continue {
 		loaded, err := loadCheckpoint()
 		if err != nil {
 			return Report{}, err
@@ -157,7 +159,7 @@ func Run(ctx context.Context, opt app.Options, raw []string, depth int, over Ove
 
 func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
-	err := app.Run(ctx, func(ctx context.Context, client *telegram.Client) error {
+	err := app.Run(ctx, func(ctx context.Context, client session.Client) error {
 		api := client.API()
 		defer func() {
 			entries, texts, reading := st.snapshot()

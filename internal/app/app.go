@@ -6,16 +6,15 @@ import (
 	"os"
 	"time"
 
-	"github.com/gotd/td/telegram"
-	"github.com/nxxhx/telehunting-go/internal/config"
+	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/flood"
 	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/session"
 )
 
-// Options reúne o diretório do config.json, o destino do log e a sessão do tdl.
+// Options reúne o destino do log e a sessão do tdl.
+// O config.json sai de config.FromFile, no diretório de trabalho.
 type Options struct {
-	Dir     string
 	Log     io.Writer
 	Session session.Options
 }
@@ -27,25 +26,25 @@ type Core struct {
 	session session.Options
 }
 
-// Open lê config.json em Dir e cria o log.
-// Dir vazio vale ".". Log nil escreve em os.Stderr.
-// Arquivo ausente usa o default de config.Load. JSON inválido ou max abaixo de 1 devolvem o erro de config.Load.
+// Open lê config.json no diretório de trabalho e cria o log.
+// Log nil escreve em os.Stderr.
+// Arquivo ausente usa o default de config.FromFile. JSON inválido ou max abaixo de 1 devolvem o erro de config.FromFile.
 func Open(opt Options) (*Core, error) {
 	w := opt.Log
 	if w == nil {
 		w = os.Stderr
 	}
-	dir := opt.Dir
-	if dir == "" {
-		dir = "."
+	cfg, err := config.FromFile()
+	if err != nil {
+		return nil, err
 	}
-	cfg, err := config.Load(dir)
+	ready, err := config.NewConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &Core{
 		Log:     log.New(w),
-		Config:  cfg,
+		Config:  *ready,
 		session: opt.Session,
 	}, nil
 }
@@ -56,6 +55,6 @@ func (c *Core) Wait(ctx context.Context, requested time.Duration) error {
 }
 
 // Run abre a sessão já gravada e chama fn.
-func (c *Core) Run(ctx context.Context, fn func(context.Context, *telegram.Client) error) error {
+func (c *Core) Run(ctx context.Context, fn func(context.Context, session.Client) error) error {
 	return session.Run(ctx, c.session, fn)
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/gotd/td/telegram"
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/spf13/cobra"
 )
 
@@ -58,6 +59,11 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	}
 	if err == nil {
 		return 0
+	}
+	var field *config.FieldError
+	if errors.As(err, &field) {
+		fmt.Fprintf(stderr, "%s\n", field.Error())
+		return 1
 	}
 	var run *runError
 	if errors.As(err, &run) {
