@@ -122,8 +122,8 @@ func TestOpen(t *testing.T) {
 	var buf bytes.Buffer
 	var seenID int
 	var seenHash string
+	t.Chdir(dir)
 	opened, err := app.Open(app.Options{
-		Dir: dir,
 		Log: &buf,
 		Session: coresession.Options{
 			Dir: dir,

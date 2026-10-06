@@ -477,7 +477,6 @@ func TestScan(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		partial, runErr = scan.Run(runCtx, app.Options{
-			Dir: ".",
 			Log: io.Discard,
 			Session: coresession.Options{
 				Dir:       work,

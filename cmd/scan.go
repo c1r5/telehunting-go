@@ -68,7 +68,6 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			report, err := scan.Run(ctx, app.Options{
-				Dir: ".",
 				Log: stderr,
 				Session: session.Options{
 					Dir:       *dir,
