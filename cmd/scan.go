@@ -21,8 +21,6 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 	var seeds []string
 	var depth int
 	var output string
-	var messagesLimit int
-	var keywordFlags []string
 	var rateLimit string
 	var resume bool
 	var command *cobra.Command
@@ -32,18 +30,7 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			cfg, err := config.FromFile()
-			if err != nil {
-				return err
-			}
-			if command.Flags().Changed("messages-limit") {
-				v := messagesLimit
-				cfg.Flag.MessagesLimit = &v
-			}
-			if command.Flags().Changed("keyword") {
-				cfg.Flag.HasKeywords = true
-				cfg.Flag.Keywords = append([]string(nil), keywordFlags...)
-			}
+			cfg := &config.Config{}
 			if command.Flags().Changed("rate-limit") {
 				v := rateLimit
 				cfg.Flag.RateLimit = &v
@@ -63,7 +50,7 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 			cfg.Flag.Depth = &d
 			cfg.Flag.HasSeeds = true
 			cfg.Flag.Seeds = append([]string(nil), seeds...)
-			cfg, err = config.FromFlags(cfg)
+			cfg, err := config.FromFlags(cfg)
 			if err != nil {
 				return err
 			}
@@ -97,8 +84,6 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 	}
 	command.Flags().IntVar(&depth, "depth", 0, "nível máximo, inclusive")
 	command.Flags().StringArrayVar(&seeds, "seed-channel", nil, "url ou id do canal")
-	command.Flags().IntVar(&messagesLimit, "messages-limit", 0, "máximo de mensagens aceitas")
-	command.Flags().StringArrayVar(&keywordFlags, "keyword", nil, "palavras do filtro, separadas por vírgula")
 	command.Flags().StringVar(&rateLimit, "rate-limit", "", "espera inicial do flood, em segundos")
 	command.Flags().BoolVar(&resume, "continue", false, "retoma o último estado")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")

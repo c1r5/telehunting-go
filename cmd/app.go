@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--messages-limit N] [--keyword LISTA] [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt monitor add ALVO\nuso: tghunt monitor status\n"
+const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt monitor add ALVO\nuso: tghunt monitor status\n"
 
 var errUsage = errors.New("usage")
 

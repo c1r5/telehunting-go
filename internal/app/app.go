@@ -7,13 +7,13 @@ import (
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/flood"
 	"github.com/nxxhx/telehunting-go/internal/log"
 )
 
 // Options reúne o destino do log e a sessão do tdl.
-// O config.json sai de config.FromFile, no diretório de trabalho.
 type Options struct {
 	Log     io.Writer
 	Session session.Options
@@ -23,28 +23,19 @@ type Options struct {
 type Core struct {
 	Log     log.Logger
 	Config  config.Config
+	DB      *database.DB
 	session session.Options
 }
 
-// Open lê config.json no diretório de trabalho e cria o log.
-// Log nil escreve em os.Stderr.
-// Arquivo ausente usa o default de config.FromFile. JSON inválido ou max abaixo de 1 devolvem o erro de config.FromFile.
+// Open cria o log e guarda a sessão.
+// Log nil escreve em os.Stderr. A config de mensagem vem do banco, no runner.
 func Open(opt Options) (*Core, error) {
 	w := opt.Log
 	if w == nil {
 		w = os.Stderr
 	}
-	cfg, err := config.FromFile()
-	if err != nil {
-		return nil, err
-	}
-	ready, err := config.NewConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
 	return &Core{
 		Log:     log.New(w),
-		Config:  *ready,
 		session: opt.Session,
 	}, nil
 }

@@ -20,6 +20,8 @@ import (
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
+	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"go.uber.org/zap"
 )
@@ -177,10 +179,16 @@ func TestScan(t *testing.T) {
 		var msgs []tg.MessageClass
 		switch id {
 		case channelA.ID:
+			doc := historyMessage(40, "arquivo", peer)
+			doc.Media = &tg.MessageMediaDocument{Document: &tg.Document{ID: 9, MimeType: "text/plain"}}
+			old := historyMessage(1, "alpha https://t.me/antigo", peer)
+			old.Date = 1
 			msgs = []tg.MessageClass{
+				doc,
 				historyMessage(30, "alpha https://t.me/outro", peer),
 				historyMessage(20, "beta https://t.me/some", peer),
 				historyMessage(10, "alpha https://t.me/outro e https://t.me/joinchat/HASH", peer),
+				old,
 			}
 		case channelB.ID:
 			msgs = []tg.MessageClass{
@@ -237,10 +245,9 @@ func TestScan(t *testing.T) {
 	}
 
 	work := t.TempDir()
-	body := "{\"messages\":{\"limit\":{\"min\":1,\"max\":2},\"keywords\":[\"alpha\"],\"links_only\":true}}\n"
-	if err := os.WriteFile(filepath.Join(work, "config.json"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	recreateMonitor(t, "telehunting_scan")
+	t.Setenv("DATABASE_URL", "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_scan?sslmode=disable")
+	setScanKeywords(t, []string{"alpha"})
 	writeBolt(t, filepath.Join(work, "default"), raw)
 	t.Chdir(work)
 
@@ -257,8 +264,6 @@ func TestScan(t *testing.T) {
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--seed-channel=https://t.me/canal_a"}, "depth\n"},
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "0", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "-1", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
-		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"}, "messages.limit.max\n"},
-		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"}, usageText},
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"}, "rate_limit\n"},
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"}, "rate_limit\n"},
 		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"}, "rate_limit\n"},
@@ -313,6 +318,7 @@ func TestScan(t *testing.T) {
 	if a.Input != "https://t.me/canal_a" || a.Depth != 0 || a.From != "" || !a.Joined || a.MessagesRead != 2 || a.Error != "" {
 		t.Fatalf("canal a = %+v", a)
 	}
+	assertStoredMessages(t)
 	if a.Entity == nil || a.Entity.ID != 4242 || a.Entity.Display != "Canal A" || a.Entity.Description != "sobre o canal" {
 		t.Fatalf("entity a = %+v", a.Entity)
 	}
@@ -431,15 +437,13 @@ func TestScan(t *testing.T) {
 		t.Fatalf("stderr sem semente = %q", stderr.String())
 	}
 
+	setScanKeywords(t, []string{"beta", "gamma", "extra"})
 	stdout.Reset()
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
 		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
-		"--messages-limit=1",
-		"--keyword=beta, gamma",
-		"--keyword=extra",
 		"--seed-channel=https://t.me/canal_a",
 	}, &stdout, &stderr, setup)
 	if code != 0 {
@@ -474,13 +478,9 @@ func TestScan(t *testing.T) {
 	var partial scan.Report
 	var runErr error
 	done := make(chan struct{})
+	setScanKeywords(t, []string{"alpha"})
 	go func() {
-		file, fileErr := config.FromFile()
-		if fileErr != nil {
-			runErr = fileErr
-			close(done)
-			return
-		}
+		file := &config.Config{}
 		file.Session = filepath.Join(work, "default")
 		file.Depth = 1
 		file.Seeds = []string{
@@ -746,5 +746,62 @@ func testChannel(id, hash int64, title, username string) *tg.Channel {
 }
 
 func historyMessage(id int, text string, peer tg.PeerClass) *tg.Message {
-	return &tg.Message{ID: id, Message: text, Date: id, PeerID: peer}
+	return &tg.Message{ID: id, Message: text, Date: int(time.Now().Unix()), PeerID: peer}
+}
+
+func assertStoredMessages(t *testing.T) {
+	t.Helper()
+	db, err := database.Open(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var rows []model.RawMessage
+	if err := db.Gorm().Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	var sawLink, sawPlain, sawFile, sawOld bool
+	for _, row := range rows {
+		text := ""
+		if row.Text != nil {
+			text = *row.Text
+		}
+		switch text {
+		case "beta https://t.me/some":
+			sawLink = true
+			if row.HasAttachment {
+				t.Fatalf("link com anexo %#v", row)
+			}
+		case "arquivo":
+			sawPlain = true
+			sawFile = row.HasAttachment
+			if row.MediaConstructor == nil || *row.MediaConstructor == "" {
+				t.Fatalf("arquivo sem media %#v", row)
+			}
+		case "alpha https://t.me/antigo":
+			sawOld = true
+		}
+		if text == "alpha https://t.me/outro" && row.HasAttachment {
+			t.Fatalf("outro com anexo")
+		}
+	}
+	if !sawLink || !sawPlain || !sawFile || sawOld {
+		t.Fatalf("linhas link=%v texto=%v arquivo=%v antiga=%v total=%d", sawLink, sawPlain, sawFile, sawOld, len(rows))
+	}
+}
+
+func setScanKeywords(t *testing.T, words []string) {
+	t.Helper()
+	db, err := database.Open(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	raw, err := json.Marshal(words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Update("keywords", model.JSON(raw)).Error; err != nil {
+		t.Fatal(err)
+	}
 }

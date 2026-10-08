@@ -3,10 +3,13 @@ package scan
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +17,8 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
+	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
 )
@@ -84,19 +89,23 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	if err != nil {
 		return Report{}, err
 	}
+	db, row, words, err := openMonitorConfig()
+	if err != nil {
+		return Report{}, err
+	}
+	cfg.LookbackSeconds = row.LookbackSeconds
+	cfg.Messages.Keywords = words
 	opened.Config = *cfg
+	opened.DB = db
 	raw := append([]string(nil), cfg.Seeds...)
 	depth := cfg.Depth
 
-	keywords := append([]string(nil), opened.Config.Messages.Keywords...)
-	if keywords == nil {
-		keywords = []string{}
-	}
+	keywords := append([]string(nil), words...)
 	identity := checkpoint{
-		Depth:       depth,
-		Seeds:       append([]string(nil), raw...),
-		MessagesMax: opened.Config.Messages.Limit.Max,
-		Keywords:    keywords,
+		Depth:           depth,
+		Seeds:           append([]string(nil), raw...),
+		LookbackSeconds: row.LookbackSeconds,
+		Keywords:        keywords,
 	}
 	if cfg.Continue {
 		loaded, err := loadCheckpoint()
@@ -109,7 +118,7 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		if loaded.Done || (len(loaded.Pending) == 0 && len(loaded.Reading) == 0) {
 			return reportFrom(loaded), nil
 		}
-		st := &stateStore{cp: loaded}
+		st := &stateStore{cp: loaded, scanID: fmt.Sprintf("scan-%d", time.Now().UnixNano())}
 		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st)
 	}
 
@@ -133,7 +142,7 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		valid++
 	}
 
-	st := &stateStore{cp: identity}
+	st := &stateStore{cp: identity, scanID: fmt.Sprintf("scan-%d", time.Now().UnixNano())}
 	st.cp.Valid = valid
 	if err := st.advance(0, items, seen); err != nil {
 		return Report{}, err
@@ -323,7 +332,8 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 		if view.Entity != nil {
 			display = view.Entity.Display
 		}
-		n, more, done := readHistory(ctx, app, api, peer, display, st.page(view.Normalized), func(cur cursor) {
+		since := time.Now().Unix() - app.Config.LookbackSeconds
+		n, more, done := readHistory(ctx, app, api, peer, display, since, historyEntry(st.scanID, view), st.page(view.Normalized), func(cur cursor) {
 			_ = st.savePage(view.Normalized, cur)
 		})
 		if !done {
@@ -344,6 +354,51 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 	}
 	app.Log.Info(operationLine(view, status, len(CollectLinks(texts)), time.Since(start), true, true))
 	return scanned{entry: view, texts: texts, include: true}
+}
+
+func openMonitorConfig() (*database.DB, model.MonitorConfig, []string, error) {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return nil, model.MonitorConfig{}, nil, &config.FieldError{Field: "database_url"}
+	}
+	db, err := database.Open(dsn)
+	if err != nil {
+		return nil, model.MonitorConfig{}, nil, err
+	}
+	row, words, err := database.ReadMonitorConfig(db.Gorm())
+	if err != nil {
+		_ = db.Close()
+		return nil, model.MonitorConfig{}, nil, err
+	}
+	return db, row, words, nil
+}
+
+func historyEntry(scanID string, view Entry) model.RawMessage {
+	path := []string{view.Normalized}
+	if view.From != "" {
+		path = []string{view.From, view.Normalized}
+	}
+	encoded, err := json.Marshal(path)
+	if err != nil {
+		encoded = []byte(`[]`)
+	}
+	row := model.RawMessage{
+		ScanID:          scanID,
+		SeedInput:       view.Input,
+		SeedNormalized:  view.Normalized,
+		EntryInput:      view.Input,
+		EntryNormalized: view.Normalized,
+		EntryDepth:      int32(view.Depth),
+		EntryFrom:       view.From,
+		Path:            model.JSON(encoded),
+	}
+	if view.Entity != nil {
+		row.EntryEntityID = &view.Entity.ID
+		row.EntryEntityType = &view.Entity.Type
+		row.EntryTitle = &view.Entity.Title
+		row.EntryUsername = &view.Entity.Username
+	}
+	return row
 }
 
 func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int) []parsed {
