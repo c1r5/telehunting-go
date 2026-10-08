@@ -86,9 +86,40 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 2 || applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
-		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 {
+	if len(applied) != 3 ||
+		applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
+		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 ||
+		applied[2].Version != 3 || applied[2].Description != "cria monitor_config, monitor_state e monitor_targets" || applied[2].AppliedAt <= 0 {
 		t.Fatalf("migrations %#v", applied)
+	}
+	var cfg model.MonitorConfig
+	if err := db.Gorm().First(&cfg, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IntervalSeconds != 3600 || cfg.BatchSize != 4 || cfg.DelayMinSeconds != 30 || cfg.DelayMaxSeconds != 60 || cfg.LookbackSeconds != 3600 || string(canon(cfg.Keywords)) != "[]" {
+		t.Fatalf("monitor_config %#v", cfg)
+	}
+	var state model.MonitorState
+	if err := db.Gorm().First(&state, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state.Status != "idle" || state.Round != 0 || state.LastStartedAt != nil || state.LastFinishedAt != nil || state.LastError != "" || state.CurrentBatch != 0 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.UpdatedAt <= 0 {
+		t.Fatalf("monitor_state %#v", state)
+	}
+	var targets int64
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Count(&targets).Error; err != nil {
+		t.Fatal(err)
+	}
+	if targets != 0 {
+		t.Fatalf("monitor_targets: %d", targets)
+	}
+	var targetIndex int64
+	if err := db.Gorm().Raw(`SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = 'public' AND tablename = 'monitor_targets' AND indexname = 'uidx_monitor_target_normalized'`).Scan(&targetIndex).Error; err != nil {
+		t.Fatal(err)
+	}
+	if targetIndex != 1 {
+		t.Fatalf("índice do alvo: %d", targetIndex)
 	}
 	var columnDefault string
 	err = db.Gorm().Raw(`SELECT column_default FROM information_schema.columns

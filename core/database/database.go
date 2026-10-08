@@ -112,5 +112,34 @@ func registry() *gormigrate.Registry {
 			return db.Migrator().DropColumn(&model.RawMessage{}, "HasAttachment")
 		},
 	})
+	reg.Register(gormigrate.Migration{
+		Version:     3,
+		Description: "cria monitor_config, monitor_state e monitor_targets",
+		Up: func(db *gorm.DB) error {
+			if err := db.AutoMigrate(&model.MonitorConfig{}, &model.MonitorState{}, &model.MonitorTarget{}); err != nil {
+				return err
+			}
+			now := time.Now().Unix()
+			if err := db.Create(&model.MonitorConfig{
+				ID:              1,
+				IntervalSeconds: 3600,
+				BatchSize:       4,
+				DelayMinSeconds: 30,
+				DelayMaxSeconds: 60,
+				LookbackSeconds: 3600,
+				Keywords:        model.JSON(`[]`),
+			}).Error; err != nil {
+				return err
+			}
+			return db.Create(&model.MonitorState{
+				ID:        1,
+				Status:    "idle",
+				UpdatedAt: now,
+			}).Error
+		},
+		Down: func(db *gorm.DB) error {
+			return db.Migrator().DropTable(&model.MonitorTarget{}, &model.MonitorState{}, &model.MonitorConfig{})
+		},
+	})
 	return reg
 }
