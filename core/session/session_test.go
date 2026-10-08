@@ -95,7 +95,7 @@ func TestRun(t *testing.T) {
 	var fnCalled bool
 
 	err = Run(ctx, Options{
-		Dir: dir,
+		Path: path,
 		Setup: func(id int, hash string, opts *telegram.Options) {
 			seenID = id
 			seenHash = hash
@@ -122,12 +122,22 @@ func TestRun(t *testing.T) {
 	if seenHash != builtinAppHash {
 		t.Fatalf("app hash = %q, want %q", seenHash, builtinAppHash)
 	}
-	gotPath, gotNS, pathErr := (Options{Dir: dir}).file()
+	gotPath, gotNS, pathErr := (Options{Path: path}).file()
 	if pathErr != nil {
 		t.Fatal(pathErr)
 	}
 	if gotNS != defaultNamespace || gotPath != path {
 		t.Fatalf("arquivo = %s namespace %s, want %s namespace %s", gotPath, gotNS, path, defaultNamespace)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	defaultPath := filepath.Join(home, ".tdl", "data", defaultNamespace)
+	gotDefault, gotDefaultNS, defaultErr := (Options{}).file()
+	if defaultErr != nil {
+		t.Fatal(defaultErr)
+	}
+	if gotDefaultNS != defaultNamespace || gotDefault != defaultPath {
+		t.Fatalf("default = %s namespace %s, want %s namespace %s", gotDefault, gotDefaultNS, defaultPath, defaultNamespace)
 	}
 	if !fnCalled {
 		t.Fatal("fn não rodou")
@@ -152,6 +162,27 @@ func TestRun(t *testing.T) {
 	stored := readSession(t, path)
 	if sessionKeyID(t, stored) != sessionKeyID(t, raw) {
 		t.Fatalf("auth key id mudou")
+	}
+
+	flood.Store(false)
+	if err := os.MkdirAll(filepath.Dir(defaultPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSession(t, defaultPath, raw)
+	defaultCalled := false
+	err = Run(ctx, Options{
+		Setup: func(_ int, _ string, opts *telegram.Options) {
+			opts.PublicKeys = c.Keys()
+			opts.Resolver = c.Resolver()
+			opts.DCList = c.List()
+			opts.Logger = zap.NewNop()
+		},
+	}, func(context.Context, Client) error {
+		defaultCalled = true
+		return nil
+	})
+	if err != nil || !defaultCalled {
+		t.Fatalf("default: %v chamado %v", err, defaultCalled)
 	}
 }
 

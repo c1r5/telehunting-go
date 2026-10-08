@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var seeds []string
 	var depth int
 	var output string
@@ -52,11 +52,8 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 				v := resume
 				cfg.Flag.Continue = &v
 			}
-			if command.Flags().Changed("dir") {
-				cfg.Flag.Dir = dir
-			}
-			if command.Flags().Changed("namespace") {
-				cfg.Flag.Namespace = namespace
+			if command.Flags().Changed("session") {
+				cfg.Flag.Session = sessionPath
 			}
 			if command.Flags().Changed("output") {
 				v := output
@@ -105,8 +102,7 @@ func newScan(stdout, stderr io.Writer, dir, namespace *string, setup func(int, s
 	command.Flags().StringVar(&rateLimit, "rate-limit", "", "espera inicial do flood, em segundos")
 	command.Flags().BoolVar(&resume, "continue", false, "retoma o último estado")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
-	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
-	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
+	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
 	return command
 }
 

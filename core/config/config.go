@@ -19,6 +19,7 @@ type Config struct {
 	Seeds     []string
 	Output    string
 	JSON      bool
+	Session   string
 	Flag      Flag
 }
 
@@ -43,8 +44,7 @@ type Flag struct {
 	HasKeywords   bool
 	RateLimit     *string
 	Continue      *bool
-	Dir           *string
-	Namespace     *string
+	Session       *string
 	Depth         *int
 	Seeds         []string
 	HasSeeds      bool
@@ -162,11 +162,8 @@ func FromFlags(cfg *Config) (*Config, error) {
 	if f.Continue != nil {
 		cfg.Continue = *f.Continue
 	}
-	if f.Dir != nil {
-		cfg.Dir = *f.Dir
-	}
-	if f.Namespace != nil {
-		cfg.Namespace = *f.Namespace
+	if f.Session != nil {
+		cfg.Session = *f.Session
 	}
 	if f.Output != nil {
 		cfg.Output = *f.Output
@@ -195,8 +192,7 @@ func flagTouched(f Flag) bool {
 		f.HasKeywords ||
 		f.RateLimit != nil ||
 		f.Continue != nil ||
-		f.Dir != nil ||
-		f.Namespace != nil ||
+		f.Session != nil ||
 		f.Depth != nil ||
 		f.HasSeeds ||
 		f.Output != nil ||

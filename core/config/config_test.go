@@ -24,8 +24,7 @@ func flagEmpty(f config.Flag) bool {
 		!f.HasKeywords &&
 		f.RateLimit == nil &&
 		f.Continue == nil &&
-		f.Dir == nil &&
-		f.Namespace == nil &&
+		f.Session == nil &&
 		f.Depth == nil &&
 		f.Seeds == nil &&
 		!f.HasSeeds &&

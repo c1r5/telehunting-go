@@ -254,14 +254,14 @@ func TestScan(t *testing.T) {
 		args   []string
 		stderr string
 	}{
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "0", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "-1", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"}, "messages.limit.max\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"}, usageText},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"}, "rate_limit\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"}, "rate_limit\n"},
-		{[]string{"scan", "--dir", work, "--namespace", "default", "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"}, "rate_limit\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "0", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "-1", "--seed-channel=https://t.me/canal_a"}, "depth\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--messages-limit=0"}, "messages.limit.max\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--keyword"}, usageText},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=9"}, "rate_limit\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=61s"}, "rate_limit\n"},
+		{[]string{"scan", "--session", filepath.Join(work, "default"), "--depth", "1", "--seed-channel=https://t.me/canal_a", "--rate-limit=1m"}, "rate_limit\n"},
 	}
 	for _, item := range usageArgs {
 		var stdout, stderr bytes.Buffer
@@ -273,8 +273,7 @@ func TestScan(t *testing.T) {
 
 	args := []string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--seed-channel=https://t.me/canal_a",
 		"--seed-channel=https://t.me/canal_b",
@@ -379,8 +378,7 @@ func TestScan(t *testing.T) {
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "2",
 		"--seed-channel=https://t.me/canal_a",
 		"--seed-channel=https://t.me/canal_b",
@@ -422,7 +420,7 @@ func TestScan(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = Execute([]string{"scan", "--dir", work, "--namespace", "default"}, &stdout, &stderr, setup)
+	code = Execute([]string{"scan", "--session", filepath.Join(work, "default")}, &stdout, &stderr, setup)
 	if code != 1 {
 		t.Fatalf("código sem semente = %d", code)
 	}
@@ -437,8 +435,7 @@ func TestScan(t *testing.T) {
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--messages-limit=1",
 		"--keyword=beta, gamma",
@@ -484,8 +481,7 @@ func TestScan(t *testing.T) {
 			close(done)
 			return
 		}
-		file.Dir = work
-		file.Namespace = "default"
+		file.Session = filepath.Join(work, "default")
 		file.Depth = 1
 		file.Seeds = []string{
 			"https://t.me/canal_a",
@@ -569,8 +565,7 @@ func TestScan(t *testing.T) {
 	blockB.Store(false)
 	cont := []string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--continue",
 		"--seed-channel=https://t.me/canal_a",
@@ -620,8 +615,7 @@ func TestScan(t *testing.T) {
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--seed-channel=https://t.me/canal_a",
 		"--seed-channel=https://t.me/canal_b",
@@ -658,8 +652,7 @@ func TestScan(t *testing.T) {
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--seed-channel=https://t.me/canal_a",
 		"--seed-channel=https://t.me/canal_b",
@@ -672,8 +665,7 @@ func TestScan(t *testing.T) {
 	stderr.Reset()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "2",
 		"--continue",
 		"--seed-channel=https://t.me/canal_a",
@@ -690,8 +682,7 @@ func TestScan(t *testing.T) {
 	started := time.Now()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--seed-channel=https://t.me/canal_a",
 	}, &stdout, &stderr, setup)
@@ -719,8 +710,7 @@ func TestScan(t *testing.T) {
 	started = time.Now()
 	code = Execute([]string{
 		"scan",
-		"--dir", work,
-		"--namespace", "default",
+		"--session", filepath.Join(work, "default"),
 		"--depth", "1",
 		"--rate-limit=40s",
 		"--seed-channel=https://t.me/canal_a",

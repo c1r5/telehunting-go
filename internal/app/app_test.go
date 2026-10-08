@@ -126,7 +126,7 @@ func TestOpen(t *testing.T) {
 	opened, err := app.Open(app.Options{
 		Log: &buf,
 		Session: coresession.Options{
-			Dir: dir,
+			Path: boltPath,
 			Setup: func(id int, hash string, opts *telegram.Options) {
 				seenID = id
 				seenHash = hash

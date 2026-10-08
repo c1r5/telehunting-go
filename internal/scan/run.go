@@ -76,10 +76,9 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	opened, err := app.Open(app.Options{
 		Log: log,
 		Session: session.Options{
-			Dir:       cfg.Dir,
-			Namespace: cfg.Namespace,
-			Flood:     flood,
-			Setup:     setup,
+			Path:  cfg.Session,
+			Flood: flood,
+			Setup: setup,
 		},
 	})
 	if err != nil {
