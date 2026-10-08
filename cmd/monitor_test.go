@@ -52,6 +52,40 @@ func TestMonitorAdd(t *testing.T) {
 	}
 }
 
+func TestMonitorStatus(t *testing.T) {
+	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor_status?sslmode=disable"
+	recreateMonitor(t, "telehunting_monitor_status")
+	t.Setenv("DATABASE_URL", "")
+
+	code, stdout, stderr := runMonitor(t, "status")
+	if code != 1 || stdout != "" || stderr != "database_url\n" {
+		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	t.Setenv("DATABASE_URL", dsn)
+	if _, err := database.Open(dsn); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = runMonitor(t, "status")
+	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err := database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Exec(`DELETE FROM monitor_state`).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "status")
+	if code != 1 || stdout != "" || stderr != "monitor_state\n" {
+		t.Fatalf("sem linha: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
 func runMonitor(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer

@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
+	"gorm.io/gorm"
 )
 
 func newMonitor() *cobra.Command {
@@ -21,6 +24,7 @@ func newMonitor() *cobra.Command {
 		RunE:          func(*cobra.Command, []string) error { return errUsage },
 	}
 	command.AddCommand(newMonitorAdd())
+	command.AddCommand(newMonitorStatus())
 	return command
 }
 
@@ -60,6 +64,60 @@ func newMonitorAdd() *cobra.Command {
 		},
 	}
 	return command
+}
+
+func newMonitorStatus() *cobra.Command {
+	return &cobra.Command{
+		Use:           "status",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			db, err := openDB()
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			var row model.MonitorState
+			err = db.Gorm().First(&row, 1).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return &config.FieldError{Field: "monitor_state"}
+			}
+			if err != nil {
+				return &runError{err: err}
+			}
+			_, err = io.WriteString(command.OutOrStdout(), formatMonitorStatus(row))
+			if err != nil {
+				return &runError{err: err}
+			}
+			return nil
+		},
+	}
+}
+
+func formatMonitorStatus(row model.MonitorState) string {
+	return field("status", row.Status) +
+		field("round", fmt.Sprintf("%d", row.Round)) +
+		field("started", formatUnix(row.LastStartedAt)) +
+		field("finished", formatUnix(row.LastFinishedAt)) +
+		field("targets", fmt.Sprintf("%d", row.TargetsTotal)) +
+		field("done", fmt.Sprintf("%d", row.TargetsDone)) +
+		field("batch", fmt.Sprintf("%d", row.CurrentBatch)) +
+		field("error", row.LastError)
+}
+
+func field(name, value string) string {
+	if value == "" {
+		return name + ":\n"
+	}
+	return name + ": " + value + "\n"
+}
+
+func formatUnix(sec *int64) string {
+	if sec == nil {
+		return ""
+	}
+	return time.Unix(*sec, 0).UTC().Format(time.RFC3339)
 }
 
 func openDB() (*database.DB, error) {
