@@ -102,5 +102,15 @@ func registry() *gormigrate.Registry {
 			return db.Migrator().DropTable(&model.RawMessage{})
 		},
 	})
+	reg.Register(gormigrate.Migration{
+		Version:     2,
+		Description: "raw_messages.has_attachment",
+		Up: func(db *gorm.DB) error {
+			return db.AutoMigrate(&model.RawMessage{})
+		},
+		Down: func(db *gorm.DB) error {
+			return db.Migrator().DropColumn(&model.RawMessage{}, "HasAttachment")
+		},
+	})
 	return reg
 }

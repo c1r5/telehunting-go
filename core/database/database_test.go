@@ -76,22 +76,28 @@ func TestOpen(t *testing.T) {
 	if count != 3 {
 		t.Fatalf("linhas depois de reabrir: %d", count)
 	}
-	var version int
-	var description string
-	var appliedAt int64
-	row := db.Gorm().Raw(`SELECT version, description, applied_at FROM schema_migrations`).Row()
-	if err := row.Scan(&version, &description, &appliedAt); err != nil {
+	type migration struct {
+		Version     int
+		Description string
+		AppliedAt   int64
+	}
+	var applied []migration
+	err = db.Gorm().Raw(`SELECT version, description, applied_at FROM schema_migrations ORDER BY version`).Scan(&applied).Error
+	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 || description != "cria raw_messages" || appliedAt <= 0 {
-		t.Fatalf("versão %d %q %d", version, description, appliedAt)
+	if len(applied) != 2 || applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
+		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 {
+		t.Fatalf("migrations %#v", applied)
 	}
-	var versions int64
-	if err := db.Gorm().Raw(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions).Error; err != nil {
+	var columnDefault string
+	err = db.Gorm().Raw(`SELECT column_default FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'raw_messages' AND column_name = 'has_attachment'`).Row().Scan(&columnDefault)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if versions != 1 {
-		t.Fatalf("schema_migrations: %d", versions)
+	if columnDefault != "false" {
+		t.Fatalf("default de has_attachment: %q", columnDefault)
 	}
 }
 
@@ -165,6 +171,7 @@ func assertSchema(t *testing.T, db *gorm.DB) {
 		"forwards":            {"forwards", "int4", "YES"},
 		"post_author":         {"post_author", "text", "YES"},
 		"media_constructor":   {"media_constructor", "text", "YES"},
+		"has_attachment":      {"has_attachment", "bool", "NO"},
 		"action_constructor":  {"action_constructor", "text", "YES"},
 		"raw":                 {"raw", "jsonb", "NO"},
 		"scan_id":             {"scan_id", "text", "NO"},
@@ -254,6 +261,7 @@ func sampleMessage() model.RawMessage {
 		Forwards:          ip(2),
 		PostAuthor:        str("ana"),
 		MediaConstructor:  str("messageMediaPhoto"),
+		HasAttachment:     true,
 		ActionConstructor: nil,
 		Raw:               model.JSON(`{"_":"message","id":10}`),
 		ScanID:            "scan-1",
