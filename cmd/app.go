@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--messages-limit N] [--keyword LISTA] [--rate-limit DUR] [--continue] [-o FILE]\n"
+const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--messages-limit N] [--keyword LISTA] [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt monitor add ALVO\n"
 
 var errUsage = errors.New("usage")
 
@@ -44,6 +44,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	root.AddCommand(newStatus(stdout, &session, setup))
 	root.AddCommand(newScan(stdout, stderr, &session, setup))
+	root.AddCommand(newMonitor())
 
 	if args == nil {
 		args = []string{}
