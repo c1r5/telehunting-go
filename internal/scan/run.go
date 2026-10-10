@@ -62,6 +62,33 @@ type Report struct {
 	Valid   int     `json:"-"`
 }
 
+type EventKind string
+
+const (
+	EntryEvent EventKind = "entry"
+	LinkEvent  EventKind = "link"
+	DoneEvent  EventKind = "done"
+	ErrorEvent EventKind = "error"
+)
+
+// Event carries one scan result or the terminal state of the scan.
+type Event struct {
+	Kind     EventKind
+	Entry    Entry
+	Link     Link
+	Report   Report
+	Err      error
+	Canceled bool
+}
+
+// Options contains the dependencies needed to run a scan.
+type Options struct {
+	Context context.Context
+	Config  *config.Config
+	Log     io.Writer
+	Setup   func(int, string, *telegram.Options)
+}
+
 type parsed struct {
 	seed Seed
 	ok   bool
@@ -71,6 +98,36 @@ type parsed struct {
 // Run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
 func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options)) (Report, error) {
+	return run(ctx, cfg, log, setup, nil)
+}
+
+// RunEvents streams scan results and ends with either a done or error event.
+// The caller must consume the channel until it closes.
+func RunEvents(opt *Options) <-chan Event {
+	events := make(chan Event)
+	go func() {
+		defer close(events)
+		if opt == nil {
+			events <- Event{Kind: ErrorEvent, Err: errors.New("scan options nil")}
+			return
+		}
+		ctx := opt.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		report, err := run(ctx, opt.Config, opt.Log, opt.Setup, func(event Event) {
+			events <- event
+		})
+		if err != nil {
+			events <- Event{Kind: ErrorEvent, Report: report, Err: err}
+			return
+		}
+		events <- Event{Kind: DoneEvent, Report: report, Canceled: ctx.Err() != nil}
+	}()
+	return events
+}
+
+func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -116,10 +173,13 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			return Report{}, errStateMismatch
 		}
 		if loaded.Done || (len(loaded.Pending) == 0 && len(loaded.Reading) == 0) {
-			return reportFrom(loaded), nil
+			report := reportFrom(loaded)
+			emitReport(emit, report)
+			return report, nil
 		}
 		st := &stateStore{cp: loaded, scanID: fmt.Sprintf("scan-%d", time.Now().UnixNano())}
-		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st)
+		emitEntries(emit, loaded.Entries)
+		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st, emit)
 	}
 
 	seen := map[string]struct{}{}
@@ -154,6 +214,7 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			report.Entries = append(report.Entries, item.view)
 		}
 		sortEntries(report.Entries)
+		emitEntries(emit, report.Entries)
 		if err := st.markDone(); err != nil {
 			return Report{}, err
 		}
@@ -162,11 +223,31 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		}
 		return report, nil
 	}
-	return runScan(ctx, opened, items, seen, depth, st)
+	return runScan(ctx, opened, items, seen, depth, st, emit)
 }
 
-func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore) (Report, error) {
+func emitEvent(emit func(Event), event Event) {
+	if emit != nil {
+		emit(event)
+	}
+}
+
+func emitEntries(emit func(Event), entries []Entry) {
+	for _, entry := range entries {
+		emitEvent(emit, Event{Kind: EntryEvent, Entry: entry})
+	}
+}
+
+func emitReport(emit func(Event), report Report) {
+	emitEntries(emit, report.Entries)
+	for _, link := range report.Links {
+		emitEvent(emit, Event{Kind: LinkEvent, Link: link})
+	}
+}
+
+func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore, emit func(Event)) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
+	var finalizeErr error
 	err := app.Run(ctx, func(ctx context.Context, client session.Client) error {
 		api := client.API()
 		defer func() {
@@ -181,12 +262,18 @@ func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string
 			fillDescriptions(ctx, app, api, report.Links)
 			copyScannedDescriptions(report.Links, report.Entries)
 			sortEntries(report.Entries)
-			_ = st.saveReport(report.Entries, texts, report.Links)
+			finalizeErr = st.saveReport(report.Entries, texts, report.Links)
+			for _, link := range report.Links {
+				emitEvent(emit, Event{Kind: LinkEvent, Link: link})
+			}
 		}()
-		return walk(ctx, app, api, items, seen, depth, st)
+		return walk(ctx, app, api, items, seen, depth, st, emit)
 	})
+	if finalizeErr != nil {
+		err = errors.Join(err, finalizeErr)
+	}
 	if err != nil && ctx.Err() == nil {
-		return Report{}, err
+		return report, err
 	}
 	if report.Links == nil {
 		report.Links = []Link{}
@@ -204,7 +291,7 @@ type scanned struct {
 	include bool
 }
 
-func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, st *stateStore) error {
+func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, st *stateStore, emit func(Event)) error {
 	level := st.level()
 	current := items
 	for {
@@ -218,6 +305,7 @@ func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, se
 		for _, item := range batch {
 			if item.include {
 				included++
+				emitEvent(emit, Event{Kind: EntryEvent, Entry: item.entry})
 			}
 		}
 		if err := st.takeErr(); err != nil {
@@ -269,20 +357,15 @@ func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed,
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
-	n := poolSize
-	if n > len(items) {
-		n = len(items)
-	}
+	n := min(poolSize, len(items))
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for job := range jobs {
 				got := scanItem(ctx, app, api, job.item, job.index, st)
 				got.index = job.index
 				out <- got
 			}
-		}()
+		})
 	}
 	go func() {
 		defer close(jobs)

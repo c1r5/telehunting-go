@@ -732,6 +732,58 @@ func TestScan(t *testing.T) {
 	if floodBudget.Load() != 0 {
 		t.Fatalf("flood 40s sobrou %d", floodBudget.Load())
 	}
+
+	eventConfig, err := config.NewConfig(&config.Config{
+		Continue: true,
+		Depth:    1,
+		Seeds:    []string{"https://t.me/canal_a"},
+		Session:  filepath.Join(work, "default"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamedEntries []scan.Entry
+	var streamedLinks []scan.Link
+	var final scan.Event
+	terminalSeen := false
+	for event := range scan.RunEvents(&scan.Options{
+		Context: ctx,
+		Config:  eventConfig,
+		Log:     io.Discard,
+		Setup:   setup,
+	}) {
+		if terminalSeen {
+			t.Fatalf("event after terminal event: %+v", event)
+		}
+		switch event.Kind {
+		case scan.EntryEvent:
+			streamedEntries = append(streamedEntries, event.Entry)
+		case scan.LinkEvent:
+			streamedLinks = append(streamedLinks, event.Link)
+		case scan.DoneEvent, scan.ErrorEvent:
+			terminalSeen = true
+			final = event
+		default:
+			t.Fatalf("unknown event kind: %q", event.Kind)
+		}
+	}
+	if !terminalSeen || final.Kind != scan.DoneEvent {
+		t.Fatalf("terminal event = %+v", final)
+	}
+	if len(streamedEntries) != len(final.Report.Entries) || len(streamedLinks) != len(final.Report.Links) {
+		t.Fatalf("streamed entries/links = %d/%d, report = %d/%d",
+			len(streamedEntries), len(streamedLinks), len(final.Report.Entries), len(final.Report.Links))
+	}
+	for i := range final.Report.Entries {
+		if streamedEntries[i] != final.Report.Entries[i] {
+			t.Fatalf("streamed entry[%d] = %+v, report = %+v", i, streamedEntries[i], final.Report.Entries[i])
+		}
+	}
+	for i := range final.Report.Links {
+		if streamedLinks[i].Normalized != final.Report.Links[i].Normalized {
+			t.Fatalf("streamed link[%d] = %+v, report = %+v", i, streamedLinks[i], final.Report.Links[i])
+		}
+	}
 }
 
 func testChannel(id, hash int64, title, username string) *tg.Channel {
