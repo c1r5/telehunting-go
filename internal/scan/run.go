@@ -97,16 +97,10 @@ type parsed struct {
 	view Entry
 }
 
-// Run resolve as sementes e os links até o nível pedido.
-// cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options)) (Report, error) {
-	return run(ctx, cfg, log, setup, nil)
-}
-
-// RunEvents publica cada alvo na ordem da onda, os links agregados e um evento terminal.
+// Run publica cada alvo na ordem da onda, os links agregados e um evento terminal.
 // O chamador lê o canal até ele fechar. Sucesso termina com o relatório final.
 // Erro termina com o erro e o relatório parcial. Cancelamento marca o evento terminal.
-func RunEvents(opt *Options) <-chan Event {
+func Run(opt *Options) <-chan Event {
 	events := make(chan Event)
 	go func() {
 		defer close(events)
@@ -137,6 +131,8 @@ func RunEvents(opt *Options) <-chan Event {
 	return events
 }
 
+// run resolve as sementes e os links até o nível pedido.
+// cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
 func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")

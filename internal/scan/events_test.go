@@ -5,7 +5,7 @@ import (
 )
 
 func TestRunEventsNilOptionsEndsWithError(t *testing.T) {
-	events := RunEvents(nil)
+	events := Run(nil)
 	event, ok := <-events
 	if !ok {
 		t.Fatal("event channel closed without a terminal event")

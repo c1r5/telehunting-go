@@ -66,7 +66,12 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 			lg.Info(start)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			report, err := scan.Run(ctx, cfg, stderr, setup)
+			report, err := collectScan(scan.Run(&scan.Options{
+				Context: ctx,
+				Config:  cfg,
+				Log:     stderr,
+				Setup:   setup,
+			}))
 			if err != nil {
 				return &runError{err: err}
 			}
@@ -89,6 +94,37 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
 	return command
+}
+
+func collectScan(events <-chan scan.Event) (scan.Report, error) {
+	var report scan.Report
+	var terminalErr error
+	terminal := false
+	for event := range events {
+		if terminal {
+			return report, fmt.Errorf("evento recebido depois do término do scan")
+		}
+		switch event.Kind {
+		case scan.EntryEvent, scan.LinkEvent:
+			continue
+		case scan.DoneEvent:
+			report = event.Report
+			terminal = true
+		case scan.ErrorEvent:
+			report = event.Report
+			terminalErr = event.Err
+			if terminalErr == nil {
+				terminalErr = errors.New("erro de scan sem causa")
+			}
+			terminal = true
+		default:
+			return report, fmt.Errorf("tipo de evento de scan inválido: %q", event.Kind)
+		}
+	}
+	if !terminal {
+		return report, errors.New("stream de scan terminou sem evento terminal")
+	}
+	return report, terminalErr
 }
 
 func writeReport(stdout io.Writer, output string, report scan.Report) error {

@@ -477,6 +477,8 @@ func TestScan(t *testing.T) {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	var partial scan.Report
 	var runErr error
+	var streamEntries []scan.Entry
+	var streamTerminal scan.Event
 	done := make(chan struct{})
 	setScanKeywords(t, []string{"alpha"})
 	go func() {
@@ -494,7 +496,27 @@ func TestScan(t *testing.T) {
 			close(done)
 			return
 		}
-		partial, runErr = scan.Run(runCtx, ready, io.Discard, setup)
+		for event := range scan.Run(&scan.Options{
+			Context: runCtx,
+			Config:  ready,
+			Log:     io.Discard,
+			Setup:   setup,
+		}) {
+			switch event.Kind {
+			case scan.EntryEvent:
+				streamEntries = append(streamEntries, event.Entry)
+			case scan.LinkEvent:
+			case scan.DoneEvent:
+				partial = event.Report
+				streamTerminal = event
+			case scan.ErrorEvent:
+				partial = event.Report
+				runErr = event.Err
+				streamTerminal = event
+			default:
+				runErr = fmt.Errorf("tipo de evento de scan inválido: %q", event.Kind)
+			}
+		}
 		close(done)
 	}()
 	select {
@@ -513,8 +535,15 @@ func TestScan(t *testing.T) {
 	if runErr != nil {
 		t.Fatalf("cancel: %v", runErr)
 	}
+	if streamTerminal.Kind != scan.DoneEvent || !streamTerminal.Canceled {
+		t.Fatalf("término do stream cancelado = %+v", streamTerminal)
+	}
 	if len(partial.Entries) < 1 || partial.Entries[0].Input != "https://t.me/canal_a" || partial.Entries[0].MessagesRead != 2 {
 		t.Fatalf("parcial entries = %+v", partial.Entries)
+	}
+	if len(streamEntries) != len(partial.Entries) ||
+		len(streamEntries) < 1 || streamEntries[0].Normalized != "canal_a" {
+		t.Fatalf("entradas parciais do stream = %+v", streamEntries)
 	}
 	found := false
 	for _, link := range partial.Links {
@@ -747,7 +776,7 @@ func TestScan(t *testing.T) {
 	var final scan.Event
 	terminalSeen := false
 	sawLink := false
-	for event := range scan.RunEvents(&scan.Options{
+	for event := range scan.Run(&scan.Options{
 		Context: ctx,
 		Config:  eventConfig,
 		Setup:   setup,
