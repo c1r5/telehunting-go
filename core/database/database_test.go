@@ -76,22 +76,59 @@ func TestOpen(t *testing.T) {
 	if count != 3 {
 		t.Fatalf("linhas depois de reabrir: %d", count)
 	}
-	var version int
-	var description string
-	var appliedAt int64
-	row := db.Gorm().Raw(`SELECT version, description, applied_at FROM schema_migrations`).Row()
-	if err := row.Scan(&version, &description, &appliedAt); err != nil {
+	type migration struct {
+		Version     int
+		Description string
+		AppliedAt   int64
+	}
+	var applied []migration
+	err = db.Gorm().Raw(`SELECT version, description, applied_at FROM schema_migrations ORDER BY version`).Scan(&applied).Error
+	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 || description != "cria raw_messages" || appliedAt <= 0 {
-		t.Fatalf("versão %d %q %d", version, description, appliedAt)
+	if len(applied) != 3 ||
+		applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
+		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 ||
+		applied[2].Version != 3 || applied[2].Description != "cria monitor_config, monitor_state e monitor_targets" || applied[2].AppliedAt <= 0 {
+		t.Fatalf("migrations %#v", applied)
 	}
-	var versions int64
-	if err := db.Gorm().Raw(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions).Error; err != nil {
+	var cfg model.MonitorConfig
+	if err := db.Gorm().First(&cfg, 1).Error; err != nil {
 		t.Fatal(err)
 	}
-	if versions != 1 {
-		t.Fatalf("schema_migrations: %d", versions)
+	if cfg.IntervalSeconds != 3600 || cfg.BatchSize != 4 || cfg.DelayMinSeconds != 30 || cfg.DelayMaxSeconds != 60 || cfg.LookbackSeconds != 3600 || string(canon(cfg.Keywords)) != "[]" {
+		t.Fatalf("monitor_config %#v", cfg)
+	}
+	var state model.MonitorState
+	if err := db.Gorm().First(&state, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state.Status != "idle" || state.Round != 0 || state.LastStartedAt != nil || state.LastFinishedAt != nil || state.LastError != "" || state.CurrentBatch != 0 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.UpdatedAt <= 0 {
+		t.Fatalf("monitor_state %#v", state)
+	}
+	var targets int64
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Count(&targets).Error; err != nil {
+		t.Fatal(err)
+	}
+	if targets != 0 {
+		t.Fatalf("monitor_targets: %d", targets)
+	}
+	var targetIndex int64
+	if err := db.Gorm().Raw(`SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = 'public' AND tablename = 'monitor_targets' AND indexname = 'uidx_monitor_target_normalized'`).Scan(&targetIndex).Error; err != nil {
+		t.Fatal(err)
+	}
+	if targetIndex != 1 {
+		t.Fatalf("índice do alvo: %d", targetIndex)
+	}
+	var columnDefault string
+	err = db.Gorm().Raw(`SELECT column_default FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'raw_messages' AND column_name = 'has_attachment'`).Row().Scan(&columnDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if columnDefault != "false" {
+		t.Fatalf("default de has_attachment: %q", columnDefault)
 	}
 }
 
@@ -165,6 +202,7 @@ func assertSchema(t *testing.T, db *gorm.DB) {
 		"forwards":            {"forwards", "int4", "YES"},
 		"post_author":         {"post_author", "text", "YES"},
 		"media_constructor":   {"media_constructor", "text", "YES"},
+		"has_attachment":      {"has_attachment", "bool", "NO"},
 		"action_constructor":  {"action_constructor", "text", "YES"},
 		"raw":                 {"raw", "jsonb", "NO"},
 		"scan_id":             {"scan_id", "text", "NO"},
@@ -254,6 +292,7 @@ func sampleMessage() model.RawMessage {
 		Forwards:          ip(2),
 		PostAuthor:        str("ana"),
 		MediaConstructor:  str("messageMediaPhoto"),
+		HasAttachment:     true,
 		ActionConstructor: nil,
 		Raw:               model.JSON(`{"_":"message","id":10}`),
 		ScanID:            "scan-1",

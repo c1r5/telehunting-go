@@ -89,7 +89,7 @@ func TestStatus(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := Execute([]string{"status", "--dir", dir, "--namespace", "default"}, &stdout, &stderr, setup)
+	code := Execute([]string{"status", "--session", filepath.Join(dir, "default")}, &stdout, &stderr, setup)
 	if code != 0 {
 		t.Fatalf("código = %d, stderr = %q", code, stderr.String())
 	}
@@ -103,7 +103,7 @@ func TestStatus(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = Execute([]string{"status", "--json", "--dir", dir, "--namespace", "default"}, &stdout, &stderr, setup)
+	code = Execute([]string{"status", "--json", "--session", filepath.Join(dir, "default")}, &stdout, &stderr, setup)
 	if code != 0 {
 		t.Fatalf("código json = %d, stderr = %q", code, stderr.String())
 	}

@@ -64,8 +64,10 @@ func (j *JSON) Scan(value any) error {
 // em seed_normalized (idx_raw_messages_seed_normalized).
 //
 // peer_type e from_type usam user, chat ou channel. media_constructor e
-// action_constructor usam o nome TL do objeto, quando existe. Datas são unix
-// segundos. text é o campo TL message. path é um array JSON de links
+// action_constructor usam o nome TL do objeto, quando existe.
+// has_attachment fica verdadeiro para foto, documento, vídeo, voz e os outros
+// anexos. MessageMediaEmpty e MessageMediaWebPage ficam falsos. Datas são
+// unix segundos. text é o campo TL message. path é um array JSON de links
 // normalizados, da semente até o chat da mensagem. Na profundidade 0 esse
 // array tem um elemento e entry_from fica vazio.
 //
@@ -102,6 +104,7 @@ func (j *JSON) Scan(value any) error {
 //	        int forwards
 //	        text post_author
 //	        text media_constructor
+//	        boolean has_attachment "not null default false"
 //	        text action_constructor
 //	        jsonb raw "not null"
 //	        text scan_id "not null"
@@ -155,6 +158,7 @@ type RawMessage struct {
 	Forwards          *int32
 	PostAuthor        *string
 	MediaConstructor  *string
+	HasAttachment     bool `gorm:"not null;default:false"`
 	ActionConstructor *string
 
 	Raw JSON `gorm:"type:jsonb;not null"`

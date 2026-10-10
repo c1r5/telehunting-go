@@ -63,8 +63,8 @@ func Parse(raw string) (Seed, error) {
 	}
 
 	body := raw
-	if strings.HasPrefix(body, "@") {
-		body = strings.TrimPrefix(body, "@")
+	if after, ok := strings.CutPrefix(body, "@"); ok {
+		body = after
 	}
 	cut := body
 	if i := strings.IndexAny(cut, "?#"); i >= 0 {

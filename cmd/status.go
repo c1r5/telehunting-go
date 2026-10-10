@@ -25,7 +25,7 @@ type account struct {
 	Bot       bool   `json:"bot"`
 }
 
-func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var asJSON bool
 	var command *cobra.Command
 	command = &cobra.Command{
@@ -35,11 +35,8 @@ func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string,
 		Args:          cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			cfg := &config.Config{}
-			if command.Flags().Changed("dir") {
-				cfg.Flag.Dir = dir
-			}
-			if command.Flags().Changed("namespace") {
-				cfg.Flag.Namespace = namespace
+			if command.Flags().Changed("session") {
+				cfg.Flag.Session = sessionPath
 			}
 			if command.Flags().Changed("json") {
 				v := asJSON
@@ -60,8 +57,7 @@ func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string,
 			return nil
 		},
 	}
-	command.Flags().StringVar(dir, "dir", "", "diretório do bolt")
-	command.Flags().StringVar(namespace, "namespace", "", "namespace da sessão")
+	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
 	command.Flags().BoolVar(&asJSON, "json", false, "imprime a conta em JSON")
 	return command
 }
@@ -69,10 +65,9 @@ func newStatus(stdout io.Writer, dir, namespace *string, setup func(int, string,
 func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *telegram.Options)) error {
 	var user *tg.User
 	err := session.Run(ctx, session.Options{
-		Dir:       cfg.Dir,
-		Namespace: cfg.Namespace,
-		Flood:     cfg.RateLimit,
-		Setup:     setup,
+		Path:  cfg.Session,
+		Flood: cfg.RateLimit,
+		Setup: setup,
 	}, func(ctx context.Context, client session.Client) error {
 		u, err := client.Self(ctx)
 		if err != nil {

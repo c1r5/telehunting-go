@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt status [--dir DIR] [--namespace NAME] [--json]\nuso: tghunt scan [--dir DIR] [--namespace NAME] --depth N --seed-channel=ALVO [--messages-limit N] [--keyword LISTA] [--rate-limit DUR] [--continue] [-o FILE]\n"
+const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt monitor add ALVO\nuso: tghunt monitor status\nuso: tghunt monitor run [--session PATH]\n"
 
 var errUsage = errors.New("usage")
 
@@ -23,7 +23,7 @@ func (e *runError) Unwrap() error { return e.err }
 // Execute despacha os argumentos do tghunt.
 // setup nil deixa o resolver do cliente. O teste aponta o cluster.
 func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appHash string, opts *telegram.Options)) int {
-	var dir, namespace string
+	var session string
 	var help bool
 
 	root := &cobra.Command{
@@ -42,8 +42,9 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 		RunE:   func(*cobra.Command, []string) error { return errUsage },
 	})
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
-	root.AddCommand(newStatus(stdout, &dir, &namespace, setup))
-	root.AddCommand(newScan(stdout, stderr, &dir, &namespace, setup))
+	root.AddCommand(newStatus(stdout, &session, setup))
+	root.AddCommand(newScan(stdout, stderr, &session, setup))
+	root.AddCommand(newMonitor(&session, setup))
 
 	if args == nil {
 		args = []string{}

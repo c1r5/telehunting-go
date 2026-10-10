@@ -30,25 +30,27 @@ type pendingJob struct {
 }
 
 type checkpoint struct {
-	Depth       int               `json:"depth"`
-	Seeds       []string          `json:"seeds"`
-	MessagesMax int               `json:"messages_max"`
-	Keywords    []string          `json:"keywords"`
-	Seen        []string          `json:"seen"`
-	Entries     []Entry           `json:"entries"`
-	Texts       []SourceText      `json:"texts"`
-	Links       []Link            `json:"links"`
-	Level       int               `json:"level"`
-	Pending     []pendingJob      `json:"pending"`
-	Reading     map[string]cursor `json:"reading"`
-	Done        bool              `json:"done"`
-	Valid       int               `json:"valid"`
+	Depth           int               `json:"depth"`
+	Seeds           []string          `json:"seeds"`
+	LookbackSeconds int64             `json:"lookback_seconds"`
+	Keywords        []string          `json:"keywords"`
+	Seen            []string          `json:"seen"`
+	Entries         []Entry           `json:"entries"`
+	Texts           []SourceText      `json:"texts"`
+	Links           []Link            `json:"links"`
+	Level           int               `json:"level"`
+	Pending         []pendingJob      `json:"pending"`
+	Reading         map[string]cursor `json:"reading"`
+	Done            bool              `json:"done"`
+	Valid           int               `json:"valid"`
 }
 
 type stateStore struct {
-	mu  sync.Mutex
-	cp  checkpoint
-	err error
+	mu     sync.Mutex
+	cp     checkpoint
+	err    error
+	scanID string
+	memory bool
 }
 
 func loadCheckpoint() (checkpoint, error) {
@@ -96,7 +98,7 @@ func normalize(cp checkpoint) checkpoint {
 
 func sameRun(saved, want checkpoint) bool {
 	return saved.Depth == want.Depth &&
-		saved.MessagesMax == want.MessagesMax &&
+		saved.LookbackSeconds == want.LookbackSeconds &&
 		slices.Equal(saved.Seeds, want.Seeds) &&
 		slices.Equal(saved.Keywords, want.Keywords)
 }
@@ -161,6 +163,9 @@ func seenKeys(seen map[string]struct{}) []string {
 
 func (s *stateStore) write() error {
 	s.cp = normalize(s.cp)
+	if s.memory {
+		return nil
+	}
 	body, err := json.MarshalIndent(s.cp, "", "  ")
 	if err != nil {
 		return err

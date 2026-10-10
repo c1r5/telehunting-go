@@ -14,23 +14,20 @@ func TestAccept(t *testing.T) {
 		{Meta: MessageMeta{ID: 5, Source: "canal"}, Text: "https://t.me/outro"},
 	}
 
-	kept := func(keywords []string, linksOnly bool) []Message {
+	kept := func(keywords []string) []Message {
 		var out []Message
 		for _, raw := range in {
-			if Accept(raw, keywords, linksOnly) {
+			if Accept(raw, keywords) {
 				out = append(out, raw)
 			}
 		}
 		return out
 	}
 
-	if got := kept([]string{"alpha"}, true); !reflect.DeepEqual(got, []Message{in[3]}) {
-		t.Fatalf("keywords e link = %+v", got)
+	if got := kept([]string{"alpha"}); !reflect.DeepEqual(got, []Message{in[2], in[3]}) {
+		t.Fatalf("keywords = %+v", got)
 	}
-	if got := kept([]string{}, true); !reflect.DeepEqual(got, []Message{in[3], in[4]}) {
+	if got := kept([]string{}); !reflect.DeepEqual(got, []Message{in[1], in[2], in[3], in[4]}) {
 		t.Fatalf("sem keywords = %+v", got)
-	}
-	if got := kept([]string{"alpha"}, false); !reflect.DeepEqual(got, []Message{in[2], in[3]}) {
-		t.Fatalf("sem links_only = %+v", got)
 	}
 }

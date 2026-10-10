@@ -37,11 +37,10 @@ const (
 	desktopAppHash = "b18441a1ff607e10a989891a5462e627"
 )
 
-// Options aponta para o bolt de sessão do tdl.
-// O default é o storage bolt documentado: ~/.tdl/data, namespace default.
+// Options aponta para o arquivo bolt da sessão do tdl.
+// Path vazio usa $HOME/.tdl/data/default. O bucket lido é sempre default.
 type Options struct {
-	Dir       string
-	Namespace string
+	Path string
 
 	// Flood é a primeira espera do retry de FLOOD_WAIT. Zero mantém uma espera única de Max.
 	Flood time.Duration
@@ -129,19 +128,15 @@ func Run(ctx context.Context, opt Options, fn func(context.Context, Client) erro
 }
 
 func (o Options) file() (path, namespace string, err error) {
-	dir := o.Dir
-	if dir == "" {
+	path = o.Path
+	if path == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", "", err
 		}
-		dir = filepath.Join(home, ".tdl", "data")
+		path = filepath.Join(home, ".tdl", "data", defaultNamespace)
 	}
-	namespace = o.Namespace
-	if namespace == "" {
-		namespace = defaultNamespace
-	}
-	return filepath.Join(dir, namespace), namespace, nil
+	return path, defaultNamespace, nil
 }
 
 func newBackoff() backoff.BackOff {

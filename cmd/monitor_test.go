@@ -1,0 +1,311 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"os/signal"
+	"testing"
+	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/nxxhx/telehunting-go/core/database"
+	"github.com/nxxhx/telehunting-go/core/model"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+func TestMonitorAdd(t *testing.T) {
+	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor?sslmode=disable"
+	recreateMonitor(t, "telehunting_monitor")
+	t.Setenv("DATABASE_URL", "")
+
+	code, stdout, stderr := runMonitor(t, "add", "https://t.me/exemplo")
+	if code != 1 || stdout != "" || stderr != "database_url\n" {
+		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	t.Setenv("DATABASE_URL", dsn)
+	code, stdout, stderr = runMonitor(t, "add", "não é alvo")
+	if code != 1 || stdout != "" || stderr != "monitor_target\n" {
+		t.Fatalf("inválido: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = runMonitor(t, "add", "https://t.me/exemplo")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("add: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err := database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var row model.MonitorTarget
+	if err := db.Gorm().Where("normalized = ?", "exemplo").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Input != "https://t.me/exemplo" || !row.Enabled || row.Keywords != nil || row.LookbackSeconds != nil || row.CreatedAt <= 0 {
+		t.Fatalf("alvo %#v", row)
+	}
+
+	code, stdout, stderr = runMonitor(t, "add", "https://t.me/exemplo")
+	if code != 1 || stdout != "" || stderr != "alvo já existe\n" {
+		t.Fatalf("duplicado: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestMonitorStatus(t *testing.T) {
+	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor_status?sslmode=disable"
+	recreateMonitor(t, "telehunting_monitor_status")
+	t.Setenv("DATABASE_URL", "")
+
+	code, stdout, stderr := runMonitor(t, "status")
+	if code != 1 || stdout != "" || stderr != "database_url\n" {
+		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	t.Setenv("DATABASE_URL", dsn)
+	if _, err := database.Open(dsn); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = runMonitor(t, "status")
+	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err := database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Exec(`DELETE FROM monitor_state`).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "status")
+	if code != 1 || stdout != "" || stderr != "monitor_state\n" {
+		t.Fatalf("sem linha: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestMonitorRun(t *testing.T) {
+	code, stdout, stderr := runMonitor(t)
+	if code != 0 || stdout != "" || stderr != usageText {
+		t.Fatalf("ajuda: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor_run?sslmode=disable"
+	t.Setenv("DATABASE_URL", "")
+	code, stdout, stderr = runMonitor(t, "run")
+	if code != 1 || stdout != "" || stderr != "database_url\n" {
+		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	recreateMonitor(t, "telehunting_monitor_run")
+	t.Setenv("DATABASE_URL", dsn)
+	t.Chdir(t.TempDir())
+	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu"} {
+		code, stdout, stderr = runMonitor(t, "add", target)
+		if code != 0 || stdout != "" || stderr != "" {
+			t.Fatalf("add %s: código %d stdout %q stderr %q", target, code, stdout, stderr)
+		}
+	}
+	db, err := database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookback := int64(120)
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Updates(map[string]any{
+		"batch_size":        int32(1),
+		"delay_min_seconds": int32(7),
+		"delay_max_seconds": int32(9),
+		"keywords":          model.JSON([]byte(`["beta"]`)),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", "exemplo").Update("lookback_seconds", lookback).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", "sumiu").Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	var cancel context.CancelFunc
+	var calls []monitorScanCall
+	var inputs []string
+	var gaps [][2]int32
+	var pauses []time.Duration
+	mode := "round"
+	restore := func() {
+		monitorContext = func() (context.Context, context.CancelFunc) {
+			return signalNotifyMonitor()
+		}
+		monitorClock = time.Now
+		monitorPause = waitMonitor
+		monitorGap = randomMonitorDelay
+		monitorVisit = scanMonitorTarget
+	}
+	t.Cleanup(restore)
+	monitorContext = func() (context.Context, context.CancelFunc) {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(context.Background())
+		return ctx, cancel
+	}
+	monitorPause = func(_ context.Context, duration time.Duration) error {
+		pauses = append(pauses, duration)
+		if duration >= time.Minute {
+			return context.Canceled
+		}
+		return nil
+	}
+	monitorGap = func(minimum, maximum int32) time.Duration {
+		gaps = append(gaps, [2]int32{minimum, maximum})
+		return 0
+	}
+	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options)) error {
+		inputs = append(inputs, input)
+		calls = append(calls, options)
+		if mode == "interrupt" && input == "https://t.me/outro" {
+			cancel()
+			return nil
+		}
+		if input == "https://t.me/outro" {
+			return errors.New("resolução falhou")
+		}
+		return nil
+	}
+
+	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	if len(gaps) != 1 || gaps[0] != [2]int32{7, 9} {
+		t.Fatalf("atrasos = %v", gaps)
+	}
+	if len(inputs) != 2 || inputs[0] != "https://t.me/exemplo" || inputs[1] != "https://t.me/outro" {
+		t.Fatalf("alvos = %v", inputs)
+	}
+	if calls[0].ScanID != "monitor-1" || calls[0].LookbackSeconds != 120 || len(calls[0].Keywords) != 1 || calls[0].Keywords[0] != "beta" {
+		t.Fatalf("exemplo = %+v", calls[0])
+	}
+	if calls[1].ScanID != "monitor-1" || calls[1].LookbackSeconds != 3600 || len(calls[1].Keywords) != 1 || calls[1].Keywords[0] != "beta" {
+		t.Fatalf("outro = %+v", calls[1])
+	}
+	long := 0
+	for _, pause := range pauses {
+		if pause >= time.Minute {
+			long++
+		}
+	}
+	if long != 1 {
+		t.Fatalf("esperas = %v", pauses)
+	}
+	if _, err := os.Stat("scan-state.json"); !os.IsNotExist(err) {
+		t.Fatalf("scan-state.json: %v", err)
+	}
+	state := readMonitorState(t, dsn)
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 2 || state.TargetsDone != 2 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+		t.Fatalf("estado = %+v", state)
+	}
+
+	db, err = database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Update("status", "running").Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "run")
+	if code != 1 || stdout != "" || stderr != "monitor em execução\n" {
+		t.Fatalf("em execução: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err = database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Update("status", "idle").Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	mode = "interrupt"
+	inputs = nil
+	code, stdout, stderr = runMonitor(t, "run")
+	if code != 1 || stdout != "" || stderr != "interrompido\n" {
+		t.Fatalf("interrompido: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	state = readMonitorState(t, dsn)
+	if state.Status != "idle" || state.Round != 2 || state.TargetsDone != 1 || state.LastError != "interrompido" {
+		t.Fatalf("estado interrompido = %+v", state)
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("alvos interrompidos = %v", inputs)
+	}
+
+	db, err = database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Exec(`DELETE FROM monitor_targets`).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	mode = "empty"
+	code, stdout, stderr = runMonitor(t, "run")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("vazio: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	state = readMonitorState(t, dsn)
+	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
+		t.Fatalf("estado vazio = %+v", state)
+	}
+}
+
+func signalNotifyMonitor() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+func readMonitorState(t *testing.T, dsn string) model.MonitorState {
+	t.Helper()
+	db, err := database.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var state model.MonitorState
+	if err := db.Gorm().First(&state, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func runMonitor(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Execute(append([]string{"monitor"}, args...), &stdout, &stderr, nil)
+	return code, stdout.String(), stderr.String()
+}
+
+func recreateMonitor(t *testing.T, name string) {
+	t.Helper()
+	sqlDB, err := sql.Open("pgx", "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	ctx := context.Background()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatal(err)
+	}
+}

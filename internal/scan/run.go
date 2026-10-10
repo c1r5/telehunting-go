@@ -3,10 +3,13 @@ package scan
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +17,8 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
+	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
 )
@@ -57,15 +62,96 @@ type Report struct {
 	Valid   int     `json:"-"`
 }
 
+type EventKind string
+
+const (
+	EntryEvent EventKind = "entry"
+	LinkEvent  EventKind = "link"
+	DoneEvent  EventKind = "done"
+	ErrorEvent EventKind = "error"
+)
+
+// Event é um resultado do scan ou o término da execução.
+// Kind indica o campo preenchido: Entry, Link, Report ou Err.
+type Event struct {
+	Kind     EventKind
+	Entry    Entry
+	Link     Link
+	Report   Report
+	Err      error
+	Canceled bool
+}
+
+// eventBus leva os eventos de uma execução até o consumidor.
+type eventBus struct {
+	events chan Event
+}
+
+func newEventBus() *eventBus {
+	return &eventBus{events: make(chan Event)}
+}
+
+func (b *eventBus) publish(event Event) { b.events <- event }
+
+func (b *eventBus) listen() <-chan Event { return b.events }
+
+func (b *eventBus) close() { close(b.events) }
+
+// Options reúne o contexto, a config, o log e o setup da sessão.
+// Context nil usa context.Background(). Log nil descarta os logs.
+// ID vazio gera scan-<unixnano>. NoState não grava scan-state.json.
+// LookbackSeconds já preenchido na config permanece, com as palavras-chave dela.
+type Options struct {
+	Context context.Context
+	Config  *config.Config
+	Log     io.Writer
+	Setup   func(int, string, *telegram.Options)
+	ID      string
+	NoState bool
+}
+
 type parsed struct {
 	seed Seed
 	ok   bool
 	view Entry
 }
 
-// Run resolve as sementes e os links até o nível pedido.
+// Run publica cada alvo na ordem da onda, os links agregados e um evento terminal.
+// O canal é o barramento de eventos. O consumidor lê até ele fechar.
+// Sucesso termina com o relatório final. Erro termina com o erro e o relatório parcial.
+// Cancelamento marca o evento terminal.
+func Run(opt *Options) <-chan Event {
+	bus := newEventBus()
+	go func() {
+		defer bus.close()
+		if opt == nil {
+			bus.publish(Event{Kind: ErrorEvent, Err: errors.New("scan options nil")})
+			return
+		}
+		ctx := opt.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		log := opt.Log
+		if log == nil {
+			log = io.Discard
+		}
+		report, err := run(ctx, opt.Config, log, opt.Setup, opt.ID, opt.NoState, bus.publish)
+		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
+		if err != nil {
+			terminal.Kind = ErrorEvent
+			terminal.Err = err
+		} else {
+			terminal.Kind = DoneEvent
+		}
+		bus.publish(terminal)
+	}()
+	return bus.listen()
+}
+
+// run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options)) (Report, error) {
+func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), scanID string, noState bool, emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -76,30 +162,41 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	opened, err := app.Open(app.Options{
 		Log: log,
 		Session: session.Options{
-			Dir:       cfg.Dir,
-			Namespace: cfg.Namespace,
-			Flood:     flood,
-			Setup:     setup,
+			Path:  cfg.Session,
+			Flood: flood,
+			Setup: setup,
 		},
 	})
 	if err != nil {
 		return Report{}, err
 	}
+	if cfg.LookbackSeconds < 1 {
+		return Report{}, &config.FieldError{Field: "lookback_seconds"}
+	}
+	if cfg.Messages.Keywords == nil {
+		cfg.Messages.Keywords = []string{}
+	}
+	db, err := openDatabase()
+	if err != nil {
+		return Report{}, err
+	}
+	defer db.Close()
+	if scanID == "" {
+		scanID = fmt.Sprintf("scan-%d", time.Now().UnixNano())
+	}
 	opened.Config = *cfg
+	opened.DB = db
 	raw := append([]string(nil), cfg.Seeds...)
 	depth := cfg.Depth
 
-	keywords := append([]string(nil), opened.Config.Messages.Keywords...)
-	if keywords == nil {
-		keywords = []string{}
-	}
+	keywords := append([]string(nil), cfg.Messages.Keywords...)
 	identity := checkpoint{
-		Depth:       depth,
-		Seeds:       append([]string(nil), raw...),
-		MessagesMax: opened.Config.Messages.Limit.Max,
-		Keywords:    keywords,
+		Depth:           depth,
+		Seeds:           append([]string(nil), raw...),
+		LookbackSeconds: cfg.LookbackSeconds,
+		Keywords:        keywords,
 	}
-	if cfg.Continue {
+	if cfg.Continue && !noState {
 		loaded, err := loadCheckpoint()
 		if err != nil {
 			return Report{}, err
@@ -108,10 +205,13 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			return Report{}, errStateMismatch
 		}
 		if loaded.Done || (len(loaded.Pending) == 0 && len(loaded.Reading) == 0) {
-			return reportFrom(loaded), nil
+			report := reportFrom(loaded)
+			emitReport(emit, report)
+			return report, nil
 		}
-		st := &stateStore{cp: loaded}
-		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st)
+		st := &stateStore{cp: loaded, scanID: scanID, memory: noState}
+		emitEntries(emit, loaded.Entries)
+		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st, emit)
 	}
 
 	seen := map[string]struct{}{}
@@ -134,7 +234,7 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		valid++
 	}
 
-	st := &stateStore{cp: identity}
+	st := &stateStore{cp: identity, scanID: scanID, memory: noState}
 	st.cp.Valid = valid
 	if err := st.advance(0, items, seen); err != nil {
 		return Report{}, err
@@ -146,19 +246,40 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			report.Entries = append(report.Entries, item.view)
 		}
 		sortEntries(report.Entries)
+		emitEntries(emit, report.Entries)
 		if err := st.markDone(); err != nil {
-			return Report{}, err
+			return report, err
 		}
 		if err := st.saveReport(report.Entries, nil, []Link{}); err != nil {
-			return Report{}, err
+			return report, err
 		}
 		return report, nil
 	}
-	return runScan(ctx, opened, items, seen, depth, st)
+	return runScan(ctx, opened, items, seen, depth, st, emit)
 }
 
-func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore) (Report, error) {
+func emitEvent(emit func(Event), event Event) {
+	if emit != nil {
+		emit(event)
+	}
+}
+
+func emitEntries(emit func(Event), entries []Entry) {
+	for _, entry := range entries {
+		emitEvent(emit, Event{Kind: EntryEvent, Entry: entry})
+	}
+}
+
+func emitReport(emit func(Event), report Report) {
+	emitEntries(emit, report.Entries)
+	for _, link := range report.Links {
+		emitEvent(emit, Event{Kind: LinkEvent, Link: link})
+	}
+}
+
+func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore, emit func(Event)) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
+	var finalizeErr error
 	err := app.Run(ctx, func(ctx context.Context, client session.Client) error {
 		api := client.API()
 		defer func() {
@@ -173,12 +294,18 @@ func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string
 			fillDescriptions(ctx, app, api, report.Links)
 			copyScannedDescriptions(report.Links, report.Entries)
 			sortEntries(report.Entries)
-			_ = st.saveReport(report.Entries, texts, report.Links)
+			finalizeErr = st.saveReport(report.Entries, texts, report.Links)
+			for _, link := range report.Links {
+				emitEvent(emit, Event{Kind: LinkEvent, Link: link})
+			}
 		}()
-		return walk(ctx, app, api, items, seen, depth, st)
+		return walk(ctx, app, api, items, seen, depth, st, emit)
 	})
+	if finalizeErr != nil {
+		err = errors.Join(err, finalizeErr)
+	}
 	if err != nil && ctx.Err() == nil {
-		return Report{}, err
+		return report, err
 	}
 	if report.Links == nil {
 		report.Links = []Link{}
@@ -196,7 +323,7 @@ type scanned struct {
 	include bool
 }
 
-func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, st *stateStore) error {
+func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, seen map[string]struct{}, limit int, st *stateStore, emit func(Event)) error {
 	level := st.level()
 	current := items
 	for {
@@ -210,6 +337,7 @@ func walk(ctx context.Context, app *app.Core, api *tg.Client, items []parsed, se
 		for _, item := range batch {
 			if item.include {
 				included++
+				emitEvent(emit, Event{Kind: EntryEvent, Entry: item.entry})
 			}
 		}
 		if err := st.takeErr(); err != nil {
@@ -261,20 +389,15 @@ func runWave(ctx context.Context, app *app.Core, api *tg.Client, items []parsed,
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
-	n := poolSize
-	if n > len(items) {
-		n = len(items)
-	}
+	n := min(poolSize, len(items))
 	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for job := range jobs {
 				got := scanItem(ctx, app, api, job.item, job.index, st)
 				got.index = job.index
 				out <- got
 			}
-		}()
+		})
 	}
 	go func() {
 		defer close(jobs)
@@ -324,7 +447,8 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 		if view.Entity != nil {
 			display = view.Entity.Display
 		}
-		n, more, done := readHistory(ctx, app, api, peer, display, st.page(view.Normalized), func(cur cursor) {
+		since := time.Now().Unix() - app.Config.LookbackSeconds
+		n, more, done := readHistory(ctx, app, api, peer, display, since, historyEntry(st.scanID, view), st.page(view.Normalized), func(cur cursor) {
 			_ = st.savePage(view.Normalized, cur)
 		})
 		if !done {
@@ -345,6 +469,42 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 	}
 	app.Log.Info(operationLine(view, status, len(CollectLinks(texts)), time.Since(start), true, true))
 	return scanned{entry: view, texts: texts, include: true}
+}
+
+func openDatabase() (*database.DB, error) {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return nil, &config.FieldError{Field: "database_url"}
+	}
+	return database.Open(dsn)
+}
+
+func historyEntry(scanID string, view Entry) model.RawMessage {
+	path := []string{view.Normalized}
+	if view.From != "" {
+		path = []string{view.From, view.Normalized}
+	}
+	encoded, err := json.Marshal(path)
+	if err != nil {
+		encoded = []byte(`[]`)
+	}
+	row := model.RawMessage{
+		ScanID:          scanID,
+		SeedInput:       view.Input,
+		SeedNormalized:  view.Normalized,
+		EntryInput:      view.Input,
+		EntryNormalized: view.Normalized,
+		EntryDepth:      int32(view.Depth),
+		EntryFrom:       view.From,
+		Path:            model.JSON(encoded),
+	}
+	if view.Entity != nil {
+		row.EntryEntityID = &view.Entity.ID
+		row.EntryEntityType = &view.Entity.Type
+		row.EntryTitle = &view.Entity.Title
+		row.EntryUsername = &view.Entity.Username
+	}
+	return row
 }
 
 func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int) []parsed {

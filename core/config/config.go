@@ -1,8 +1,6 @@
 package config
 
 import (
-	"encoding/json"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -10,46 +8,34 @@ import (
 
 // Config reúne os valores que os runners leem.
 type Config struct {
-	Messages  Messages
-	Dir       string
-	Namespace string
-	RateLimit time.Duration
-	Continue  bool
-	Depth     int
-	Seeds     []string
-	Output    string
-	JSON      bool
-	Flag      Flag
+	Messages        Messages
+	LookbackSeconds int64
+	RateLimit       time.Duration
+	Continue        bool
+	Depth           int
+	Seeds           []string
+	Output          string
+	JSON            bool
+	Session         string
+	Flag            Flag
 }
 
-// Messages reúne o limite e o filtro das mensagens.
+// Messages reúne as palavras-chave lidas do banco.
 type Messages struct {
-	Limit     Limit
-	Keywords  []string
-	LinksOnly bool
-}
-
-// Limit é a faixa de mensagens aceitas.
-type Limit struct {
-	Min int
-	Max int
+	Keywords []string
 }
 
 // Flag é a flag que o comando marcou como presente.
 // Ponteiro nil significa ausente.
 type Flag struct {
-	MessagesLimit *int
-	Keywords      []string
-	HasKeywords   bool
-	RateLimit     *string
-	Continue      *bool
-	Dir           *string
-	Namespace     *string
-	Depth         *int
-	Seeds         []string
-	HasSeeds      bool
-	Output        *string
-	JSON          *bool
+	RateLimit *string
+	Continue  *bool
+	Session   *string
+	Depth     *int
+	Seeds     []string
+	HasSeeds  bool
+	Output    *string
+	JSON      *bool
 }
 
 // FieldError é o nome do campo que interrompe a carga.
@@ -59,60 +45,8 @@ type FieldError struct {
 
 func (e *FieldError) Error() string { return e.Field }
 
-type file struct {
-	Messages *messages `json:"messages"`
-}
-
-type messages struct {
-	Limit    *limit   `json:"limit"`
-	Keywords []string `json:"keywords"`
-}
-
-type limit struct {
-	Max *int `json:"max"`
-}
-
 func fresh() *Config {
-	return &Config{
-		Messages: Messages{
-			Limit:     Limit{Min: 1, Max: 100},
-			Keywords:  []string{},
-			LinksOnly: true,
-		},
-	}
-}
-
-// FromFile lê config.json no diretório de trabalho.
-// Arquivo ausente devolve min 1, max 100, keywords vazia e links_only true.
-// max escrito substitui 100. min e links_only do JSON ficam de fora.
-// Keywords saem sem espaço nas pontas e sem item vazio.
-func FromFile() (*Config, error) {
-	data, err := os.ReadFile("config.json")
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fresh(), nil
-		}
-		return nil, err
-	}
-
-	var raw file
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, &FieldError{Field: "config.json"}
-	}
-
-	cfg := fresh()
-	if raw.Messages != nil {
-		if raw.Messages.Limit != nil && raw.Messages.Limit.Max != nil {
-			cfg.Messages.Limit.Max = *raw.Messages.Limit.Max
-		}
-		if raw.Messages.Keywords != nil {
-			cfg.Messages.Keywords = trimList(raw.Messages.Keywords)
-		}
-	}
-	if cfg.Messages.Limit.Max < 1 {
-		return nil, &FieldError{Field: "messages.limit.max"}
-	}
-	return cfg, nil
+	return &Config{Messages: Messages{Keywords: []string{}}}
 }
 
 // FromFlags aplica Flag em cfg, valida e devolve o mesmo ponteiro.
@@ -129,17 +63,6 @@ func FromFlags(cfg *Config) (*Config, error) {
 	if f.HasSeeds && len(seeds) == 0 {
 		return nil, &FieldError{Field: "seed_channel"}
 	}
-	max := cfg.Messages.Limit.Max
-	if f.MessagesLimit != nil {
-		if *f.MessagesLimit < 1 {
-			return nil, &FieldError{Field: "messages.limit.max"}
-		}
-		max = *f.MessagesLimit
-	}
-	keywords := cfg.Messages.Keywords
-	if f.HasKeywords {
-		keywords = splitKeywords(f.Keywords)
-	}
 	rate := cfg.RateLimit
 	if f.RateLimit != nil {
 		parsed, ok := parseRateLimit(*f.RateLimit)
@@ -154,25 +77,21 @@ func FromFlags(cfg *Config) (*Config, error) {
 	if f.HasSeeds {
 		cfg.Seeds = seeds
 	}
-	cfg.Messages.Limit.Max = max
-	if f.HasKeywords {
-		cfg.Messages.Keywords = keywords
-	}
 	cfg.RateLimit = rate
 	if f.Continue != nil {
 		cfg.Continue = *f.Continue
 	}
-	if f.Dir != nil {
-		cfg.Dir = *f.Dir
-	}
-	if f.Namespace != nil {
-		cfg.Namespace = *f.Namespace
+	if f.Session != nil {
+		cfg.Session = *f.Session
 	}
 	if f.Output != nil {
 		cfg.Output = *f.Output
 	}
 	if f.JSON != nil {
 		cfg.JSON = *f.JSON
+	}
+	if cfg.Messages.Keywords == nil {
+		cfg.Messages.Keywords = []string{}
 	}
 	cfg.Flag = Flag{}
 	return cfg, nil
@@ -191,29 +110,13 @@ func NewConfig(cfg *Config) (*Config, error) {
 }
 
 func flagTouched(f Flag) bool {
-	return f.MessagesLimit != nil ||
-		f.HasKeywords ||
-		f.RateLimit != nil ||
+	return f.RateLimit != nil ||
 		f.Continue != nil ||
-		f.Dir != nil ||
-		f.Namespace != nil ||
+		f.Session != nil ||
 		f.Depth != nil ||
 		f.HasSeeds ||
 		f.Output != nil ||
 		f.JSON != nil
-}
-
-func splitKeywords(values []string) []string {
-	out := []string{}
-	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				out = append(out, part)
-			}
-		}
-	}
-	return out
 }
 
 func parseRateLimit(raw string) (time.Duration, bool) {
