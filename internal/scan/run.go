@@ -71,7 +71,8 @@ const (
 	ErrorEvent EventKind = "error"
 )
 
-// Event carries one scan result or the terminal state of the scan.
+// Event é um resultado do scan ou o término da execução.
+// Kind indica o campo preenchido: Entry, Link, Report ou Err.
 type Event struct {
 	Kind     EventKind
 	Entry    Entry
@@ -81,7 +82,8 @@ type Event struct {
 	Canceled bool
 }
 
-// Options contains the dependencies needed to run a scan.
+// Options reúne o contexto, a config, o log e o setup da sessão.
+// Context nil usa context.Background(). Log nil descarta os logs.
 type Options struct {
 	Context context.Context
 	Config  *config.Config
@@ -101,8 +103,9 @@ func Run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	return run(ctx, cfg, log, setup, nil)
 }
 
-// RunEvents streams scan results and ends with either a done or error event.
-// The caller must consume the channel until it closes.
+// RunEvents publica cada alvo na ordem da onda, os links agregados e um evento terminal.
+// O chamador lê o canal até ele fechar. Sucesso termina com o relatório final.
+// Erro termina com o erro e o relatório parcial. Cancelamento marca o evento terminal.
 func RunEvents(opt *Options) <-chan Event {
 	events := make(chan Event)
 	go func() {
@@ -115,14 +118,21 @@ func RunEvents(opt *Options) <-chan Event {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		report, err := run(ctx, opt.Config, opt.Log, opt.Setup, func(event Event) {
+		log := opt.Log
+		if log == nil {
+			log = io.Discard
+		}
+		report, err := run(ctx, opt.Config, log, opt.Setup, func(event Event) {
 			events <- event
 		})
+		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
 		if err != nil {
-			events <- Event{Kind: ErrorEvent, Report: report, Err: err}
-			return
+			terminal.Kind = ErrorEvent
+			terminal.Err = err
+		} else {
+			terminal.Kind = DoneEvent
 		}
-		events <- Event{Kind: DoneEvent, Report: report, Canceled: ctx.Err() != nil}
+		events <- terminal
 	}()
 	return events
 }
@@ -216,10 +226,10 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		sortEntries(report.Entries)
 		emitEntries(emit, report.Entries)
 		if err := st.markDone(); err != nil {
-			return Report{}, err
+			return report, err
 		}
 		if err := st.saveReport(report.Entries, nil, []Link{}); err != nil {
-			return Report{}, err
+			return report, err
 		}
 		return report, nil
 	}

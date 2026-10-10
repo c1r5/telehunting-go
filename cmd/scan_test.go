@@ -746,10 +746,10 @@ func TestScan(t *testing.T) {
 	var streamedLinks []scan.Link
 	var final scan.Event
 	terminalSeen := false
+	sawLink := false
 	for event := range scan.RunEvents(&scan.Options{
 		Context: ctx,
 		Config:  eventConfig,
-		Log:     io.Discard,
 		Setup:   setup,
 	}) {
 		if terminalSeen {
@@ -757,8 +757,12 @@ func TestScan(t *testing.T) {
 		}
 		switch event.Kind {
 		case scan.EntryEvent:
+			if sawLink {
+				t.Fatalf("entry after aggregated links: %+v", event.Entry)
+			}
 			streamedEntries = append(streamedEntries, event.Entry)
 		case scan.LinkEvent:
+			sawLink = true
 			streamedLinks = append(streamedLinks, event.Link)
 		case scan.DoneEvent, scan.ErrorEvent:
 			terminalSeen = true
@@ -767,7 +771,7 @@ func TestScan(t *testing.T) {
 			t.Fatalf("unknown event kind: %q", event.Kind)
 		}
 	}
-	if !terminalSeen || final.Kind != scan.DoneEvent {
+	if !terminalSeen || final.Kind != scan.DoneEvent || final.Canceled || final.Err != nil {
 		t.Fatalf("terminal event = %+v", final)
 	}
 	if len(streamedEntries) != len(final.Report.Entries) || len(streamedLinks) != len(final.Report.Links) {
