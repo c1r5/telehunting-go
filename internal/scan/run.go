@@ -82,23 +82,32 @@ type Event struct {
 	Canceled bool
 }
 
-// MonitorOptions é o ajuste de uma rodada do monitor.
-// LookbackSeconds 0 mantém a janela global. Keywords nil mantém as globais.
-type MonitorOptions struct {
-	ScanID          string
-	LookbackSeconds int64
-	Keywords        []string
+// eventBus leva os eventos de uma execução até o consumidor.
+type eventBus struct {
+	events chan Event
 }
+
+func newEventBus() *eventBus {
+	return &eventBus{events: make(chan Event)}
+}
+
+func (b *eventBus) publish(event Event) { b.events <- event }
+
+func (b *eventBus) listen() <-chan Event { return b.events }
+
+func (b *eventBus) close() { close(b.events) }
 
 // Options reúne o contexto, a config, o log e o setup da sessão.
 // Context nil usa context.Background(). Log nil descarta os logs.
-// Monitor preenchido usa a janela e o scan_id da rodada e não grava scan-state.json.
+// ID vazio gera scan-<unixnano>. NoState não grava scan-state.json.
+// LookbackSeconds já preenchido na config permanece, com as palavras-chave dela.
 type Options struct {
 	Context context.Context
 	Config  *config.Config
 	Log     io.Writer
 	Setup   func(int, string, *telegram.Options)
-	Monitor *MonitorOptions
+	ID      string
+	NoState bool
 }
 
 type parsed struct {
@@ -108,14 +117,15 @@ type parsed struct {
 }
 
 // Run publica cada alvo na ordem da onda, os links agregados e um evento terminal.
-// O chamador lê o canal até ele fechar. Sucesso termina com o relatório final.
-// Erro termina com o erro e o relatório parcial. Cancelamento marca o evento terminal.
+// O canal é o barramento de eventos. O consumidor lê até ele fechar.
+// Sucesso termina com o relatório final. Erro termina com o erro e o relatório parcial.
+// Cancelamento marca o evento terminal.
 func Run(opt *Options) <-chan Event {
-	events := make(chan Event)
+	bus := newEventBus()
 	go func() {
-		defer close(events)
+		defer bus.close()
 		if opt == nil {
-			events <- Event{Kind: ErrorEvent, Err: errors.New("scan options nil")}
+			bus.publish(Event{Kind: ErrorEvent, Err: errors.New("scan options nil")})
 			return
 		}
 		ctx := opt.Context
@@ -126,9 +136,7 @@ func Run(opt *Options) <-chan Event {
 		if log == nil {
 			log = io.Discard
 		}
-		report, err := run(ctx, opt.Config, log, opt.Setup, opt.Monitor, func(event Event) {
-			events <- event
-		})
+		report, err := run(ctx, opt.Config, log, opt.Setup, opt.ID, opt.NoState, bus.publish)
 		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
 		if err != nil {
 			terminal.Kind = ErrorEvent
@@ -136,14 +144,14 @@ func Run(opt *Options) <-chan Event {
 		} else {
 			terminal.Kind = DoneEvent
 		}
-		events <- terminal
+		bus.publish(terminal)
 	}()
-	return events
+	return bus.listen()
 }
 
 // run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), mon *MonitorOptions, emit func(Event)) (Report, error) {
+func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), scanID string, noState bool, emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -162,26 +170,19 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	if err != nil {
 		return Report{}, err
 	}
-	db, row, words, err := openMonitorConfig()
+	if cfg.LookbackSeconds < 1 {
+		return Report{}, &config.FieldError{Field: "lookback_seconds"}
+	}
+	if cfg.Messages.Keywords == nil {
+		cfg.Messages.Keywords = []string{}
+	}
+	db, err := openDatabase()
 	if err != nil {
 		return Report{}, err
 	}
 	defer db.Close()
-	cfg.LookbackSeconds = row.LookbackSeconds
-	cfg.Messages.Keywords = words
-	scanID := fmt.Sprintf("scan-%d", time.Now().UnixNano())
-	memory := false
-	if mon != nil {
-		if mon.LookbackSeconds > 0 {
-			cfg.LookbackSeconds = mon.LookbackSeconds
-		}
-		if mon.Keywords != nil {
-			cfg.Messages.Keywords = append([]string(nil), mon.Keywords...)
-		}
-		if mon.ScanID != "" {
-			scanID = mon.ScanID
-		}
-		memory = true
+	if scanID == "" {
+		scanID = fmt.Sprintf("scan-%d", time.Now().UnixNano())
 	}
 	opened.Config = *cfg
 	opened.DB = db
@@ -195,7 +196,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		LookbackSeconds: cfg.LookbackSeconds,
 		Keywords:        keywords,
 	}
-	if cfg.Continue && !memory {
+	if cfg.Continue && !noState {
 		loaded, err := loadCheckpoint()
 		if err != nil {
 			return Report{}, err
@@ -208,7 +209,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			emitReport(emit, report)
 			return report, nil
 		}
-		st := &stateStore{cp: loaded, scanID: scanID, memory: memory}
+		st := &stateStore{cp: loaded, scanID: scanID, memory: noState}
 		emitEntries(emit, loaded.Entries)
 		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st, emit)
 	}
@@ -233,7 +234,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		valid++
 	}
 
-	st := &stateStore{cp: identity, scanID: scanID, memory: memory}
+	st := &stateStore{cp: identity, scanID: scanID, memory: noState}
 	st.cp.Valid = valid
 	if err := st.advance(0, items, seen); err != nil {
 		return Report{}, err
@@ -470,21 +471,12 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 	return scanned{entry: view, texts: texts, include: true}
 }
 
-func openMonitorConfig() (*database.DB, model.MonitorConfig, []string, error) {
+func openDatabase() (*database.DB, error) {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
-		return nil, model.MonitorConfig{}, nil, &config.FieldError{Field: "database_url"}
+		return nil, &config.FieldError{Field: "database_url"}
 	}
-	db, err := database.Open(dsn)
-	if err != nil {
-		return nil, model.MonitorConfig{}, nil, err
-	}
-	row, words, err := database.ReadMonitorConfig(db.Gorm())
-	if err != nil {
-		_ = db.Close()
-		return nil, model.MonitorConfig{}, nil, err
-	}
-	return db, row, words, nil
+	return database.Open(dsn)
 }
 
 func historyEntry(scanID string, view Entry) model.RawMessage {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
@@ -58,6 +59,9 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 			if err != nil {
 				return err
 			}
+			if err := applyScanWindow(cfg); err != nil {
+				return err
+			}
 			lg := log.New(stderr)
 			start := fmt.Sprintf("scan | depth: %d | sementes: %d", cfg.Depth, len(cfg.Seeds))
 			if cfg.Output != "" {
@@ -94,6 +98,21 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
 	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
 	return command
+}
+
+func applyScanWindow(cfg *config.Config) error {
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	row, words, err := database.ReadMonitorConfig(db.Gorm())
+	if err != nil {
+		return err
+	}
+	cfg.LookbackSeconds = row.LookbackSeconds
+	cfg.Messages.Keywords = append([]string(nil), words...)
+	return nil
 }
 
 func collectScan(events <-chan scan.Event) (scan.Report, error) {

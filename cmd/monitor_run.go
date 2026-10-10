@@ -38,11 +38,17 @@ type monitorTargetSettings struct {
 	keywords        []string
 }
 
+type monitorScanCall struct {
+	ScanID          string
+	LookbackSeconds int64
+	Keywords        []string
+}
+
 type monitorRuntime struct {
 	now        func() time.Time
 	wait       func(context.Context, time.Duration) error
 	delay      func(int32, int32) time.Duration
-	scanTarget func(context.Context, string, string, scan.MonitorOptions, func(int, string, *telegram.Options)) error
+	scanTarget func(context.Context, string, string, monitorScanCall, func(int, string, *telegram.Options)) error
 }
 
 func newMonitorRun(sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
@@ -78,8 +84,8 @@ func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, 
 		now:   monitorClock,
 		wait:  monitorPause,
 		delay: monitorGap,
-		scanTarget: func(ctx context.Context, input, sessionPath string, options scan.MonitorOptions, setup func(int, string, *telegram.Options)) error {
-			return monitorVisit(ctx, input, sessionPath, options, setup)
+		scanTarget: func(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options)) error {
+			return monitorVisit(ctx, input, sessionPath, call, setup)
 		},
 	})
 }
@@ -133,12 +139,12 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 					}
 					return errMonitorInterrupted
 				}
-				options := scan.MonitorOptions{
+				call := monitorScanCall{
 					ScanID:          fmt.Sprintf("monitor-%d", round),
 					LookbackSeconds: target.lookbackSeconds,
 					Keywords:        append([]string{}, target.keywords...),
 				}
-				scanErr := runtime.scanTarget(ctx, target.row.Input, sessionPath, options, setup)
+				scanErr := runtime.scanTarget(ctx, target.row.Input, sessionPath, call, setup)
 				if ctx.Err() != nil {
 					if err := markMonitorInterrupted(db.Gorm(), runtime.now()); err != nil {
 						return errors.Join(errMonitorInterrupted, err)
@@ -273,11 +279,13 @@ func loadMonitorTargets(db *gorm.DB, lookback int64, keywords []string) ([]monit
 	return targets, nil
 }
 
-func scanMonitorTarget(ctx context.Context, input, sessionPath string, options scan.MonitorOptions, setup func(int, string, *telegram.Options)) error {
+func scanMonitorTarget(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options)) error {
 	cfg := &config.Config{
-		Depth:   0,
-		Seeds:   []string{input},
-		Session: sessionPath,
+		Depth:           0,
+		Seeds:           []string{input},
+		Session:         sessionPath,
+		LookbackSeconds: call.LookbackSeconds,
+		Messages:        config.Messages{Keywords: append([]string{}, call.Keywords...)},
 	}
 	var terminal bool
 	var targetErr error
@@ -286,7 +294,8 @@ func scanMonitorTarget(ctx context.Context, input, sessionPath string, options s
 		Config:  cfg,
 		Log:     nil,
 		Setup:   setup,
-		Monitor: &options,
+		ID:      call.ScanID,
+		NoState: true,
 	}) {
 		switch event.Kind {
 		case scan.EntryEvent:

@@ -13,7 +13,6 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
-	"github.com/nxxhx/telehunting-go/internal/scan"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -136,7 +135,7 @@ func TestMonitorRun(t *testing.T) {
 	db.Close()
 
 	var cancel context.CancelFunc
-	var calls []scan.MonitorOptions
+	var calls []monitorScanCall
 	var inputs []string
 	var gaps [][2]int32
 	var pauses []time.Duration
@@ -167,7 +166,7 @@ func TestMonitorRun(t *testing.T) {
 		gaps = append(gaps, [2]int32{minimum, maximum})
 		return 0
 	}
-	monitorVisit = func(ctx context.Context, input, _ string, options scan.MonitorOptions, _ func(int, string, *telegram.Options)) error {
+	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options)) error {
 		inputs = append(inputs, input)
 		calls = append(calls, options)
 		if mode == "interrupt" && input == "https://t.me/outro" {

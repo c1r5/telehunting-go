@@ -496,6 +496,11 @@ func TestScan(t *testing.T) {
 			close(done)
 			return
 		}
+		if fileErr = applyScanWindow(ready); fileErr != nil {
+			runErr = fileErr
+			close(done)
+			return
+		}
 		for event := range scan.Run(&scan.Options{
 			Context: runCtx,
 			Config:  ready,
@@ -769,6 +774,9 @@ func TestScan(t *testing.T) {
 		Session:  filepath.Join(work, "default"),
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyScanWindow(eventConfig); err != nil {
 		t.Fatal(err)
 	}
 	var streamedEntries []scan.Entry
