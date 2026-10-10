@@ -82,13 +82,23 @@ type Event struct {
 	Canceled bool
 }
 
+// MonitorOptions é o ajuste de uma rodada do monitor.
+// LookbackSeconds 0 mantém a janela global. Keywords nil mantém as globais.
+type MonitorOptions struct {
+	ScanID          string
+	LookbackSeconds int64
+	Keywords        []string
+}
+
 // Options reúne o contexto, a config, o log e o setup da sessão.
 // Context nil usa context.Background(). Log nil descarta os logs.
+// Monitor preenchido usa a janela e o scan_id da rodada e não grava scan-state.json.
 type Options struct {
 	Context context.Context
 	Config  *config.Config
 	Log     io.Writer
 	Setup   func(int, string, *telegram.Options)
+	Monitor *MonitorOptions
 }
 
 type parsed struct {
@@ -116,7 +126,7 @@ func Run(opt *Options) <-chan Event {
 		if log == nil {
 			log = io.Discard
 		}
-		report, err := run(ctx, opt.Config, log, opt.Setup, func(event Event) {
+		report, err := run(ctx, opt.Config, log, opt.Setup, opt.Monitor, func(event Event) {
 			events <- event
 		})
 		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
@@ -133,7 +143,7 @@ func Run(opt *Options) <-chan Event {
 
 // run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), emit func(Event)) (Report, error) {
+func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), mon *MonitorOptions, emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -156,21 +166,36 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	if err != nil {
 		return Report{}, err
 	}
+	defer db.Close()
 	cfg.LookbackSeconds = row.LookbackSeconds
 	cfg.Messages.Keywords = words
+	scanID := fmt.Sprintf("scan-%d", time.Now().UnixNano())
+	memory := false
+	if mon != nil {
+		if mon.LookbackSeconds > 0 {
+			cfg.LookbackSeconds = mon.LookbackSeconds
+		}
+		if mon.Keywords != nil {
+			cfg.Messages.Keywords = append([]string(nil), mon.Keywords...)
+		}
+		if mon.ScanID != "" {
+			scanID = mon.ScanID
+		}
+		memory = true
+	}
 	opened.Config = *cfg
 	opened.DB = db
 	raw := append([]string(nil), cfg.Seeds...)
 	depth := cfg.Depth
 
-	keywords := append([]string(nil), words...)
+	keywords := append([]string(nil), cfg.Messages.Keywords...)
 	identity := checkpoint{
 		Depth:           depth,
 		Seeds:           append([]string(nil), raw...),
-		LookbackSeconds: row.LookbackSeconds,
+		LookbackSeconds: cfg.LookbackSeconds,
 		Keywords:        keywords,
 	}
-	if cfg.Continue {
+	if cfg.Continue && !memory {
 		loaded, err := loadCheckpoint()
 		if err != nil {
 			return Report{}, err
@@ -183,7 +208,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 			emitReport(emit, report)
 			return report, nil
 		}
-		st := &stateStore{cp: loaded, scanID: fmt.Sprintf("scan-%d", time.Now().UnixNano())}
+		st := &stateStore{cp: loaded, scanID: scanID, memory: memory}
 		emitEntries(emit, loaded.Entries)
 		return runScan(ctx, opened, loaded.resumeItems(), seenMap(loaded), depth, st, emit)
 	}
@@ -208,7 +233,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		valid++
 	}
 
-	st := &stateStore{cp: identity, scanID: fmt.Sprintf("scan-%d", time.Now().UnixNano())}
+	st := &stateStore{cp: identity, scanID: scanID, memory: memory}
 	st.cp.Valid = valid
 	if err := st.advance(0, items, seen); err != nil {
 		return Report{}, err

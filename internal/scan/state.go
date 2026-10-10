@@ -50,6 +50,7 @@ type stateStore struct {
 	cp     checkpoint
 	err    error
 	scanID string
+	memory bool
 }
 
 func loadCheckpoint() (checkpoint, error) {
@@ -162,6 +163,9 @@ func seenKeys(seen map[string]struct{}) []string {
 
 func (s *stateStore) write() error {
 	s.cp = normalize(s.cp)
+	if s.memory {
+		return nil
+	}
 	body, err := json.MarshalIndent(s.cp, "", "  ")
 	if err != nil {
 		return err

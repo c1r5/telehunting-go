@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
@@ -16,15 +17,20 @@ import (
 	"gorm.io/gorm"
 )
 
-func newMonitor() *cobra.Command {
+func newMonitor(sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "monitor",
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE:          func(*cobra.Command, []string) error { return errUsage },
+		Args:          cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error {
+			fmt.Fprint(command.ErrOrStderr(), usageText)
+			return nil
+		},
 	}
 	command.AddCommand(newMonitorAdd())
 	command.AddCommand(newMonitorStatus())
+	command.AddCommand(newMonitorRun(sessionPath, setup))
 	return command
 }
 
