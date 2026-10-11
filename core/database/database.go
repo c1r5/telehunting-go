@@ -3,6 +3,7 @@ package database
 import (
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/c1r5/gormigrate"
@@ -12,17 +13,37 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+var (
+	instance *DB
+	openErr  error
+	once     sync.Once
+)
+
 // DB é o Postgres aberto e migrado.
 type DB struct {
 	gorm *gorm.DB
 }
 
-// Open abre o DSN, cria schema_migrations e aplica as versões que ainda faltam.
-// DSN vazio devolve erro. O logger do GORM fica em silêncio.
+// Open abre o DSN uma vez por processo, cria schema_migrations e aplica as versões que ainda faltam.
+// Uma instância já aberta é devolvida de novo, com qualquer DSN. DSN vazio, antes dessa abertura, devolve erro.
+// O logger do GORM fica em silêncio. Falha de conexão ou de migração fica presa no processo.
 func Open(dsn string) (*DB, error) {
+	if instance != nil {
+		return instance, nil
+	}
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("dsn vazio")
 	}
+	once.Do(func() {
+		instance, openErr = connect(dsn)
+	})
+	if instance != nil {
+		return instance, nil
+	}
+	return nil, openErr
+}
+
+func connect(dsn string) (*DB, error) {
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
@@ -38,13 +59,12 @@ func Open(dsn string) (*DB, error) {
 	return &DB{gorm: gdb}, nil
 }
 
-// Close fecha o pool.
+// Close devolve nil. O pool permanece aberto até o processo sair.
 func (db *DB) Close() error {
-	sqlDB, err := db.gorm.DB()
-	if err != nil {
-		return err
+	if db == nil {
+		return errors.New("db nulo")
 	}
-	return sqlDB.Close()
+	return nil
 }
 
 // Gorm devolve a conexão usada por quem grava.

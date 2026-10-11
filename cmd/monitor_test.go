@@ -18,8 +18,6 @@ import (
 )
 
 func TestMonitorAdd(t *testing.T) {
-	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor?sslmode=disable"
-	recreateMonitor(t, "telehunting_monitor")
 	t.Setenv("DATABASE_URL", "")
 
 	code, stdout, stderr := runMonitor(t, "add", "https://t.me/exemplo")
@@ -27,7 +25,8 @@ func TestMonitorAdd(t *testing.T) {
 		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv("DATABASE_URL", cmdDSN)
+	prepareCmdDB(t)
 	code, stdout, stderr = runMonitor(t, "add", "não é alvo")
 	if code != 1 || stdout != "" || stderr != "monitor_target\n" {
 		t.Fatalf("inválido: código %d stdout %q stderr %q", code, stdout, stderr)
@@ -38,7 +37,7 @@ func TestMonitorAdd(t *testing.T) {
 		t.Fatalf("add: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	db, err := database.Open(dsn)
+	db, err := database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +57,6 @@ func TestMonitorAdd(t *testing.T) {
 }
 
 func TestMonitorStatus(t *testing.T) {
-	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor_status?sslmode=disable"
-	recreateMonitor(t, "telehunting_monitor_status")
 	t.Setenv("DATABASE_URL", "")
 
 	code, stdout, stderr := runMonitor(t, "status")
@@ -67,8 +64,9 @@ func TestMonitorStatus(t *testing.T) {
 		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	t.Setenv("DATABASE_URL", dsn)
-	if _, err := database.Open(dsn); err != nil {
+	t.Setenv("DATABASE_URL", cmdDSN)
+	prepareCmdDB(t)
+	if _, err := database.Open(cmdDSN); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runMonitor(t, "status")
@@ -77,7 +75,7 @@ func TestMonitorStatus(t *testing.T) {
 		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	db, err := database.Open(dsn)
+	db, err := database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,15 +95,14 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("ajuda: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	const dsn = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_monitor_run?sslmode=disable"
 	t.Setenv("DATABASE_URL", "")
 	code, stdout, stderr = runMonitor(t, "run")
 	if code != 1 || stdout != "" || stderr != "database_url\n" {
 		t.Fatalf("sem url: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	recreateMonitor(t, "telehunting_monitor_run")
-	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv("DATABASE_URL", cmdDSN)
+	prepareCmdDB(t)
 	t.Chdir(t.TempDir())
 	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu"} {
 		code, stdout, stderr = runMonitor(t, "add", target)
@@ -113,7 +110,7 @@ func TestMonitorRun(t *testing.T) {
 			t.Fatalf("add %s: código %d stdout %q stderr %q", target, code, stdout, stderr)
 		}
 	}
-	db, err := database.Open(dsn)
+	db, err := database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,12 +204,12 @@ func TestMonitorRun(t *testing.T) {
 	if _, err := os.Stat("scan-state.json"); !os.IsNotExist(err) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
-	state := readMonitorState(t, dsn)
+	state := readMonitorState(t, cmdDSN)
 	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 2 || state.TargetsDone != 2 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
 		t.Fatalf("estado = %+v", state)
 	}
 
-	db, err = database.Open(dsn)
+	db, err = database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +222,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("em execução: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
-	db, err = database.Open(dsn)
+	db, err = database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +236,7 @@ func TestMonitorRun(t *testing.T) {
 	if code != 1 || stdout != "" || stderr != "interrompido\n" {
 		t.Fatalf("interrompido: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	state = readMonitorState(t, dsn)
+	state = readMonitorState(t, cmdDSN)
 	if state.Status != "idle" || state.Round != 2 || state.TargetsDone != 1 || state.LastError != "interrompido" {
 		t.Fatalf("estado interrompido = %+v", state)
 	}
@@ -247,7 +244,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("alvos interrompidos = %v", inputs)
 	}
 
-	db, err = database.Open(dsn)
+	db, err = database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +257,7 @@ func TestMonitorRun(t *testing.T) {
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("vazio: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	state = readMonitorState(t, dsn)
+	state = readMonitorState(t, cmdDSN)
 	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
@@ -291,7 +288,9 @@ func runMonitor(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-func recreateMonitor(t *testing.T, name string) {
+const cmdDSN = "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_cmd?sslmode=disable"
+
+func prepareCmdDB(t *testing.T) {
 	t.Helper()
 	sqlDB, err := sql.Open("pgx", "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting?sslmode=disable")
 	if err != nil {
@@ -302,10 +301,42 @@ func recreateMonitor(t *testing.T, name string) {
 	if err := sqlDB.PingContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlDB.ExecContext(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`); err != nil {
+	var exists bool
+	if err := sqlDB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'telehunting_cmd')`).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlDB.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
+	if !exists {
+		if _, err := sqlDB.ExecContext(ctx, `CREATE DATABASE telehunting_cmd`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gdb := db.Gorm()
+	if err := gdb.Exec(`DELETE FROM raw_messages`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Exec(`DELETE FROM monitor_targets`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Save(&model.MonitorConfig{
+		ID:              1,
+		IntervalSeconds: 3600,
+		BatchSize:       4,
+		DelayMinSeconds: 30,
+		DelayMaxSeconds: 60,
+		LookbackSeconds: 3600,
+		Keywords:        model.JSON(`[]`),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Save(&model.MonitorState{
+		ID:        1,
+		Status:    "idle",
+		UpdatedAt: time.Now().Unix(),
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 }

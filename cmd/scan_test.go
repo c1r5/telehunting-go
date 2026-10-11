@@ -245,8 +245,8 @@ func TestScan(t *testing.T) {
 	}
 
 	work := t.TempDir()
-	recreateMonitor(t, "telehunting_scan")
-	t.Setenv("DATABASE_URL", "postgres://telehunting:telehunting@127.0.0.1:5432/telehunting_scan?sslmode=disable")
+	t.Setenv("DATABASE_URL", cmdDSN)
+	prepareCmdDB(t)
 	setScanKeywords(t, []string{"alpha"})
 	writeBolt(t, filepath.Join(work, "default"), raw)
 	t.Chdir(work)
