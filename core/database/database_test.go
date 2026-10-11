@@ -60,14 +60,14 @@ func TestOpen(t *testing.T) {
 		t.Fatalf("duplicata: %v", err)
 	}
 
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	db, err = Open(testDSN)
+	reopened, err := Open(testDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	if reopened != db {
+		t.Fatal("segunda abertura")
+	}
+	db = reopened
 
 	var count int64
 	if err := db.Gorm().Model(&model.RawMessage{}).Count(&count).Error; err != nil {
@@ -129,6 +129,9 @@ func TestOpen(t *testing.T) {
 	}
 	if columnDefault != "false" {
 		t.Fatalf("default de has_attachment: %q", columnDefault)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
