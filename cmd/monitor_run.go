@@ -52,7 +52,7 @@ type monitorRuntime struct {
 	scanTarget func(context.Context, string, string, monitorScanCall, func(int, string, *telegram.Options), io.Writer) error
 }
 
-func newMonitorRun(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newMonitorRun(stdout io.Writer, sessionPath *string, verbose *bool, setup func(int, string, *telegram.Options)) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "run",
 		SilenceUsage:  true,
@@ -61,7 +61,7 @@ func newMonitorRun(stdout io.Writer, sessionPath *string, setup func(int, string
 		RunE: func(*cobra.Command, []string) error {
 			ctx, stop := monitorContext()
 			defer stop()
-			if err := runMonitorProcess(ctx, *sessionPath, setup, stdout); err != nil {
+			if err := runMonitorProcess(ctx, *sessionPath, setup, stdout, *verbose); err != nil {
 				return &runError{err: err}
 			}
 			return nil
@@ -71,8 +71,8 @@ func newMonitorRun(stdout io.Writer, sessionPath *string, setup func(int, string
 	return command
 }
 
-func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer) (retErr error) {
-	db, err := openDB()
+func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, verbose bool) (retErr error) {
+	db, err := openDB(verbose)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, 
 		wait:  monitorPause,
 		delay: monitorGap,
 		scanTarget: func(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options), stdout io.Writer) error {
-			return monitorVisit(ctx, input, sessionPath, call, setup, stdout)
+			return monitorVisit(ctx, input, sessionPath, call, setup, stdout, verbose)
 		},
 	})
 }
@@ -280,7 +280,7 @@ func loadMonitorTargets(db *gorm.DB, lookback int64, keywords []string) ([]monit
 	return targets, nil
 }
 
-func scanMonitorTarget(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options), stdout io.Writer) error {
+func scanMonitorTarget(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options), stdout io.Writer, verbose bool) error {
 	cfg := &config.Config{
 		Depth:           0,
 		Seeds:           []string{input},
@@ -294,6 +294,7 @@ func scanMonitorTarget(ctx context.Context, input, sessionPath string, call moni
 		Context: ctx,
 		Config:  cfg,
 		Log:     stdout,
+		Verbose: verbose,
 		Setup:   setup,
 		ID:      call.ScanID,
 		NoState: true,

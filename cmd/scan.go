@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup func(int, string, *telegram.Options)) *cobra.Command {
 	var seeds []string
 	var depth int
 	var output string
@@ -59,10 +59,10 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 			if err != nil {
 				return err
 			}
-			if err := applyScanWindow(cfg); err != nil {
+			if err := applyScanWindow(cfg, *verbose); err != nil {
 				return err
 			}
-			lg := log.New(stderr)
+			lg := log.New(stderr, log.WithVerbose(*verbose))
 			start := fmt.Sprintf("scan | depth: %d | sementes: %d", cfg.Depth, len(cfg.Seeds))
 			if cfg.Output != "" {
 				start += " | output: " + cfg.Output
@@ -74,6 +74,7 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 				Context: ctx,
 				Config:  cfg,
 				Log:     stderr,
+				Verbose: *verbose,
 				Setup:   setup,
 			}))
 			if err != nil {
@@ -100,8 +101,8 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, setup func(int, stri
 	return command
 }
 
-func applyScanWindow(cfg *config.Config) error {
-	db, err := openDB()
+func applyScanWindow(cfg *config.Config, verbose bool) error {
+	db, err := openDB(verbose)
 	if err != nil {
 		return err
 	}

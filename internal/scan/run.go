@@ -21,6 +21,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/session"
 	"github.com/nxxhx/telehunting-go/internal/app"
+	"github.com/nxxhx/telehunting-go/internal/log"
 )
 
 const (
@@ -99,12 +100,14 @@ func (b *eventBus) close() { close(b.events) }
 
 // Options reúne o contexto, a config, o log e o setup da sessão.
 // Context nil usa context.Background(). Log nil descarta os logs.
+// Verbose segue para o logger. Falso descarta as linhas e mantém o writer.
 // ID vazio gera scan-<unixnano>. NoState não grava scan-state.json.
 // LookbackSeconds já preenchido na config permanece, com as palavras-chave dela.
 type Options struct {
 	Context context.Context
 	Config  *config.Config
 	Log     io.Writer
+	Verbose bool
 	Setup   func(int, string, *telegram.Options)
 	ID      string
 	NoState bool
@@ -136,7 +139,7 @@ func Run(opt *Options) <-chan Event {
 		if log == nil {
 			log = io.Discard
 		}
-		report, err := run(ctx, opt.Config, log, opt.Setup, opt.ID, opt.NoState, bus.publish)
+		report, err := run(ctx, opt.Config, log, opt.Verbose, opt.Setup, opt.ID, opt.NoState, bus.publish)
 		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
 		if err != nil {
 			terminal.Kind = ErrorEvent
@@ -151,7 +154,7 @@ func Run(opt *Options) <-chan Event {
 
 // run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int, string, *telegram.Options), scanID string, noState bool, emit func(Event)) (Report, error) {
+func run(ctx context.Context, cfg *config.Config, log io.Writer, verbose bool, setup func(int, string, *telegram.Options), scanID string, noState bool, emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -160,7 +163,8 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 		flood = 30 * time.Second
 	}
 	opened, err := app.Open(app.Options{
-		Log: log,
+		Log:     log,
+		Verbose: verbose,
 		Session: session.Options{
 			Path:  cfg.Session,
 			Flood: flood,
@@ -176,7 +180,7 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, setup func(int,
 	if cfg.Messages.Keywords == nil {
 		cfg.Messages.Keywords = []string{}
 	}
-	db, err := openDatabase()
+	db, err := openDatabase(verbose)
 	if err != nil {
 		return Report{}, err
 	}
@@ -471,12 +475,17 @@ func scanItem(ctx context.Context, app *app.Core, api *tg.Client, item parsed, i
 	return scanned{entry: view, texts: texts, include: true}
 }
 
-func openDatabase() (*database.DB, error) {
+func openDatabase(verbose bool) (*database.DB, error) {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		return nil, &config.FieldError{Field: "database_url"}
 	}
-	return database.Open(dsn)
+	db, err := database.Open(dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.Gorm().Logger = log.Gorm(os.Stderr, verbose)
+	return db, nil
 }
 
 func historyEntry(scanID string, view Entry) model.RawMessage {

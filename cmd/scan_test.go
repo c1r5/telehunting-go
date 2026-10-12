@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -290,6 +291,9 @@ func TestScan(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("código = %d, stderr = %q, stdout = %s", code, stderr.String(), stdout.String())
 	}
+	if strings.Contains(stderr.String(), "scan | depth") {
+		t.Fatalf("stderr com log: %q", stderr.String())
+	}
 	if joins.Load() != 3 {
 		t.Fatalf("joins = %d", joins.Load())
 	}
@@ -496,7 +500,7 @@ func TestScan(t *testing.T) {
 			close(done)
 			return
 		}
-		if fileErr = applyScanWindow(ready); fileErr != nil {
+		if fileErr = applyScanWindow(ready, false); fileErr != nil {
 			runErr = fileErr
 			close(done)
 			return
@@ -776,7 +780,7 @@ func TestScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := applyScanWindow(eventConfig); err != nil {
+	if err := applyScanWindow(eventConfig, false); err != nil {
 		t.Fatal(err)
 	}
 	var streamedEntries []scan.Entry
@@ -824,6 +828,13 @@ func TestScan(t *testing.T) {
 		if streamedLinks[i].Normalized != final.Report.Links[i].Normalized {
 			t.Fatalf("streamed link[%d] = %+v, report = %+v", i, streamedLinks[i], final.Report.Links[i])
 		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Execute(append([]string{"-v"}, args...), &stdout, &stderr, setup)
+	if code != 0 || !strings.Contains(stderr.String(), "scan | depth") {
+		t.Fatalf("verbose código = %d, stderr = %q", code, stderr.String())
 	}
 }
 

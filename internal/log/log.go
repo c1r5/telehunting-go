@@ -25,6 +25,7 @@ type Option func(*settings)
 type settings struct {
 	color    bool
 	colorSet bool
+	verbose  bool
 }
 
 // WithColor liga ou desliga a cor do nível, sem olhar o destino.
@@ -35,8 +36,16 @@ func WithColor(enabled bool) Option {
 	}
 }
 
+// WithVerbose liga a escrita. Sem a opção, ou com falso, as linhas são descartadas.
+func WithVerbose(enabled bool) Option {
+	return func(s *settings) {
+		s.verbose = enabled
+	}
+}
+
 type logger struct {
-	z zerolog.Logger
+	z       zerolog.Logger
+	verbose bool
 }
 
 // New escreve em w. Um w nil vai para io.Discard.
@@ -71,7 +80,7 @@ func New(w io.Writer, opts ...Option) Logger {
 		FormatCaller:    formatCaller,
 		FormatMessage:   formatMessage,
 	}
-	return &logger{z: zerolog.New(cw)}
+	return &logger{z: zerolog.New(cw), verbose: s.verbose}
 }
 
 func (l *logger) Debug(message string) { l.emit(zerolog.DebugLevel, message) }
@@ -80,6 +89,9 @@ func (l *logger) Warn(message string)  { l.emit(zerolog.WarnLevel, message) }
 func (l *logger) Error(message string) { l.emit(zerolog.ErrorLevel, message) }
 
 func (l *logger) emit(level zerolog.Level, message string) {
+	if !l.verbose {
+		return
+	}
 	// skip 2 soma o default do zerolog: emit e o método público ficam de fora.
 	l.z.WithLevel(level).Timestamp().CallerSkipFrame(2).Caller().Msg(message)
 }

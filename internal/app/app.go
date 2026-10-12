@@ -14,8 +14,10 @@ import (
 )
 
 // Options reúne o destino do log e a sessão do tdl.
+// Verbose segue para log.New. Falso descarta as linhas e mantém o writer.
 type Options struct {
 	Log     io.Writer
+	Verbose bool
 	Session session.Options
 }
 
@@ -35,7 +37,7 @@ func Open(opt Options) (*Core, error) {
 		w = os.Stderr
 	}
 	return &Core{
-		Log:     log.New(w),
+		Log:     log.New(w, log.WithVerbose(opt.Verbose)),
 		session: opt.Session,
 	}, nil
 }

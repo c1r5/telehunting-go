@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt status [--session PATH] [--json]\nuso: tghunt scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt monitor add ALVO\nuso: tghunt monitor status\nuso: tghunt monitor run [--session PATH]\n"
+const usageText = "uso: tghunt [-v] status [--session PATH] [--json]\nuso: tghunt [-v] scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt [-v] monitor add ALVO\nuso: tghunt [-v] monitor status\nuso: tghunt [-v] monitor run [--session PATH]\n"
 
 var errUsage = errors.New("usage")
 
@@ -25,6 +25,7 @@ func (e *runError) Unwrap() error { return e.err }
 func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appHash string, opts *telegram.Options)) int {
 	var session string
 	var help bool
+	var verbose bool
 
 	root := &cobra.Command{
 		Use:           "tghunt",
@@ -42,9 +43,10 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 		RunE:   func(*cobra.Command, []string) error { return errUsage },
 	})
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
+	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "mostra o log")
 	root.AddCommand(newStatus(stdout, &session, setup))
-	root.AddCommand(newScan(stdout, stderr, &session, setup))
-	root.AddCommand(newMonitor(stdout, &session, setup))
+	root.AddCommand(newScan(stdout, stderr, &session, &verbose, setup))
+	root.AddCommand(newMonitor(stdout, &session, &verbose, setup))
 
 	if args == nil {
 		args = []string{}

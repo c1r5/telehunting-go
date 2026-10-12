@@ -164,7 +164,7 @@ func TestMonitorRun(t *testing.T) {
 		gaps = append(gaps, [2]int32{minimum, maximum})
 		return 0
 	}
-	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options), log io.Writer) error {
+	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options), log io.Writer, _ bool) error {
 		if log == nil {
 			t.Errorf("log nil")
 		}
