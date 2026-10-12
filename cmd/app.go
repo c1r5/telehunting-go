@@ -44,7 +44,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	root.AddCommand(newStatus(stdout, &session, setup))
 	root.AddCommand(newScan(stdout, stderr, &session, setup))
-	root.AddCommand(newMonitor(&session, setup))
+	root.AddCommand(newMonitor(stdout, &session, setup))
 
 	if args == nil {
 		args = []string{}

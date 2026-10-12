@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -48,10 +49,10 @@ type monitorRuntime struct {
 	now        func() time.Time
 	wait       func(context.Context, time.Duration) error
 	delay      func(int32, int32) time.Duration
-	scanTarget func(context.Context, string, string, monitorScanCall, func(int, string, *telegram.Options)) error
+	scanTarget func(context.Context, string, string, monitorScanCall, func(int, string, *telegram.Options), io.Writer) error
 }
 
-func newMonitorRun(sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newMonitorRun(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "run",
 		SilenceUsage:  true,
@@ -60,7 +61,7 @@ func newMonitorRun(sessionPath *string, setup func(int, string, *telegram.Option
 		RunE: func(*cobra.Command, []string) error {
 			ctx, stop := monitorContext()
 			defer stop()
-			if err := runMonitorProcess(ctx, *sessionPath, setup); err != nil {
+			if err := runMonitorProcess(ctx, *sessionPath, setup, stdout); err != nil {
 				return &runError{err: err}
 			}
 			return nil
@@ -70,7 +71,7 @@ func newMonitorRun(sessionPath *string, setup func(int, string, *telegram.Option
 	return command
 }
 
-func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options)) (retErr error) {
+func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer) (retErr error) {
 	db, err := openDB()
 	if err != nil {
 		return err
@@ -80,17 +81,17 @@ func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, 
 			retErr = errors.Join(retErr, closeErr)
 		}
 	}()
-	return runMonitorWith(ctx, db, sessionPath, setup, monitorRuntime{
+	return runMonitorWith(ctx, db, sessionPath, setup, stdout, monitorRuntime{
 		now:   monitorClock,
 		wait:  monitorPause,
 		delay: monitorGap,
-		scanTarget: func(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options)) error {
-			return monitorVisit(ctx, input, sessionPath, call, setup)
+		scanTarget: func(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options), stdout io.Writer) error {
+			return monitorVisit(ctx, input, sessionPath, call, setup, stdout)
 		},
 	})
 }
 
-func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, setup func(int, string, *telegram.Options), runtime monitorRuntime) (retErr error) {
+func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, runtime monitorRuntime) (retErr error) {
 	settings, globalKeywords, err := database.ReadMonitorConfig(db.Gorm())
 	if err != nil {
 		return err
@@ -144,7 +145,7 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 					LookbackSeconds: target.lookbackSeconds,
 					Keywords:        append([]string{}, target.keywords...),
 				}
-				scanErr := runtime.scanTarget(ctx, target.row.Input, sessionPath, call, setup)
+				scanErr := runtime.scanTarget(ctx, target.row.Input, sessionPath, call, setup, stdout)
 				if ctx.Err() != nil {
 					if err := markMonitorInterrupted(db.Gorm(), runtime.now()); err != nil {
 						return errors.Join(errMonitorInterrupted, err)
@@ -279,7 +280,7 @@ func loadMonitorTargets(db *gorm.DB, lookback int64, keywords []string) ([]monit
 	return targets, nil
 }
 
-func scanMonitorTarget(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options)) error {
+func scanMonitorTarget(ctx context.Context, input, sessionPath string, call monitorScanCall, setup func(int, string, *telegram.Options), stdout io.Writer) error {
 	cfg := &config.Config{
 		Depth:           0,
 		Seeds:           []string{input},
@@ -292,7 +293,7 @@ func scanMonitorTarget(ctx context.Context, input, sessionPath string, call moni
 	for event := range scan.Run(&scan.Options{
 		Context: ctx,
 		Config:  cfg,
-		Log:     nil,
+		Log:     stdout,
 		Setup:   setup,
 		ID:      call.ScanID,
 		NoState: true,

@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func newMonitor(sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newMonitor(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "monitor",
 		SilenceUsage:  true,
@@ -30,7 +30,7 @@ func newMonitor(sessionPath *string, setup func(int, string, *telegram.Options))
 	}
 	command.AddCommand(newMonitorAdd())
 	command.AddCommand(newMonitorStatus())
-	command.AddCommand(newMonitorRun(sessionPath, setup))
+	command.AddCommand(newMonitorRun(stdout, sessionPath, setup))
 	return command
 }
 
