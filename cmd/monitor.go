@@ -12,12 +12,13 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
 )
 
-func newMonitor(sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newMonitor(stdout io.Writer, sessionPath *string, verbose *bool, setup func(int, string, *telegram.Options)) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "monitor",
 		SilenceUsage:  true,
@@ -28,13 +29,13 @@ func newMonitor(sessionPath *string, setup func(int, string, *telegram.Options))
 			return nil
 		},
 	}
-	command.AddCommand(newMonitorAdd())
-	command.AddCommand(newMonitorStatus())
-	command.AddCommand(newMonitorRun(sessionPath, setup))
+	command.AddCommand(newMonitorAdd(verbose))
+	command.AddCommand(newMonitorStatus(verbose))
+	command.AddCommand(newMonitorRun(stdout, sessionPath, verbose, setup))
 	return command
 }
 
-func newMonitorAdd() *cobra.Command {
+func newMonitorAdd(verbose *bool) *cobra.Command {
 	command := &cobra.Command{
 		Use:           "add <link|id>",
 		SilenceUsage:  true,
@@ -45,7 +46,7 @@ func newMonitorAdd() *cobra.Command {
 			if err != nil {
 				return &config.FieldError{Field: "monitor_target"}
 			}
-			db, err := openDB()
+			db, err := openDB(*verbose)
 			if err != nil {
 				return err
 			}
@@ -72,14 +73,14 @@ func newMonitorAdd() *cobra.Command {
 	return command
 }
 
-func newMonitorStatus() *cobra.Command {
+func newMonitorStatus(verbose *bool) *cobra.Command {
 	return &cobra.Command{
 		Use:           "status",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			db, err := openDB()
+			db, err := openDB(*verbose)
 			if err != nil {
 				return err
 			}
@@ -126,7 +127,7 @@ func formatUnix(sec *int64) string {
 	return time.Unix(*sec, 0).UTC().Format(time.RFC3339)
 }
 
-func openDB() (*database.DB, error) {
+func openDB(verbose bool) (*database.DB, error) {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		return nil, &config.FieldError{Field: "database_url"}
@@ -135,5 +136,6 @@ func openDB() (*database.DB, error) {
 	if err != nil {
 		return nil, &runError{err: err}
 	}
+	db.Gorm().Logger = log.Gorm(os.Stderr, verbose)
 	return db, nil
 }

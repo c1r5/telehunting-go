@@ -1,9 +1,12 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,6 +24,13 @@ const (
 
 func TestOpen(t *testing.T) {
 	recreate(t)
+	sqlLog, stopLog := captureStderr(t)
+	defer func() {
+		stopLog()
+		if !strings.Contains(sqlLog.String(), "[rows:") {
+			t.Errorf("stderr sem sql: %s", sqlLog.String())
+		}
+	}()
 
 	db, err := Open(testDSN)
 	if err != nil {
@@ -132,6 +142,28 @@ func TestOpen(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func captureStderr(t *testing.T) (*bytes.Buffer, func()) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = write
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, read)
+		close(done)
+	}()
+	return &buf, func() {
+		os.Stderr = previous
+		_ = write.Close()
+		<-done
+		_ = read.Close()
 	}
 }
 

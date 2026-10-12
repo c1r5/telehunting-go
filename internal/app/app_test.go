@@ -105,7 +105,8 @@ func TestOpen(t *testing.T) {
 	var seenHash string
 	t.Chdir(dir)
 	opened, err := app.Open(app.Options{
-		Log: &buf,
+		Log:     &buf,
+		Verbose: true,
 		Session: coresession.Options{
 			Path: boltPath,
 			Setup: func(id int, hash string, opts *telegram.Options) {

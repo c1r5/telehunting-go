@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"os"
 	"os/signal"
 	"testing"
@@ -163,7 +164,10 @@ func TestMonitorRun(t *testing.T) {
 		gaps = append(gaps, [2]int32{minimum, maximum})
 		return 0
 	}
-	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options)) error {
+	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options), log io.Writer, _ bool) error {
+		if log == nil {
+			t.Errorf("log nil")
+		}
 		inputs = append(inputs, input)
 		calls = append(calls, options)
 		if mode == "interrupt" && input == "https://t.me/outro" {
