@@ -27,8 +27,8 @@ func TestOpen(t *testing.T) {
 	sqlLog, stopLog := captureStderr(t)
 	defer func() {
 		stopLog()
-		if !strings.Contains(sqlLog.String(), "[rows:") {
-			t.Errorf("stderr sem sql: %s", sqlLog.String())
+		if strings.Contains(sqlLog.String(), "[rows:") || strings.Contains(sqlLog.String(), "rows:") {
+			t.Errorf("stderr com sql: %s", sqlLog.String())
 		}
 	}()
 
