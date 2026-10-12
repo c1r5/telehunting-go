@@ -1,14 +1,23 @@
 services:
-  postgres:
-    image: postgres:16
+  db:
+    image: postgres:18
+    container_name: postgres-db
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER obrigatório}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatório}
-      POSTGRES_DB: telehunting
+      POSTGRES_USER: ${POSTGRES_USER:-myuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecretpassword}  # Change this to a secure password
+      POSTGRES_DB: tghuntdb
     ports:
       - "5432:5432"
     volumes:
-      - telehunting-pg:/var/lib/postgresql/data
+      # Note the new mount point path required for PostgreSQL 18+
+      - postgres_data:/var/lib/postgresql
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
-  telehunting-pg:
+  postgres_data:
