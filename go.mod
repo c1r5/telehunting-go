@@ -8,6 +8,7 @@ require (
 	github.com/gotd/td v0.140.0
 	github.com/iyear/tdl/core v0.20.4
 	github.com/jackc/pgx/v5 v5.7.4
+	github.com/joho/godotenv v1.5.1
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
 	go.etcd.io/bbolt v1.3.10
