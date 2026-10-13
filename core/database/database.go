@@ -2,8 +2,6 @@ package database
 
 import (
 	"errors"
-	"log"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +26,7 @@ type DB struct {
 
 // Open abre o DSN uma vez por processo, cria schema_migrations e aplica as versões que ainda faltam.
 // Uma instância já aberta é devolvida de novo, com qualquer DSN. DSN vazio, antes dessa abertura, devolve erro.
-// Cada SQL sai no stderr, com duração e quantidade de linhas, sem os valores dos parâmetros.
+// A abertura não escreve SQL. Quem chama troca db.Gorm().Logger quando quer o log.
 // Falha de conexão ou de migração fica presa no processo.
 func Open(dsn string) (*DB, error) {
 	if instance != nil {
@@ -48,13 +46,7 @@ func Open(dsn string) (*DB, error) {
 
 func connect(dsn string) (*DB, error) {
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.New(log.New(os.Stderr, "\r\n", log.LstdFlags), logger.Config{
-			SlowThreshold:             200 * time.Millisecond,
-			LogLevel:                  logger.Info,
-			IgnoreRecordNotFoundError: true,
-			ParameterizedQueries:      true,
-			Colorful:                  false,
-		}),
+		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
 		return nil, err
