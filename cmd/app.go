@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const usageText = "uso: tghunt [-v] status [--session PATH] [--json]\nuso: tghunt [-v] scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt [-v] monitor add ALVO\nuso: tghunt [-v] monitor status\nuso: tghunt [-v] monitor run [--session PATH]\n"
+const usageText = "uso: tghunt [-v] auth status [--session PATH] [--json]\nuso: tghunt [-v] scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt [-v] monitor add ALVO\nuso: tghunt [-v] monitor status\nuso: tghunt [-v] monitor run [--session PATH]\n"
 
 var errUsage = errors.New("usage")
 
@@ -44,7 +44,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	})
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "mostra o log")
-	root.AddCommand(newStatus(stdout, &session, setup))
+	root.AddCommand(newAuth(stdout, &session, setup))
 	root.AddCommand(newScan(stdout, stderr, &session, &verbose, setup))
 	root.AddCommand(newMonitor(stdout, &session, &verbose, setup))
 
