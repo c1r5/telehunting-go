@@ -12,6 +12,7 @@ import (
 	"github.com/nxxhx/telehunting-go/internal/auth"
 	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/internal/monitor"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
 )
@@ -29,7 +30,6 @@ func (e *runError) Unwrap() error { return e.err }
 // Execute despacha os argumentos do tghunt.
 // setup nil deixa o resolver do cliente. O teste aponta o cluster.
 func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appHash string, opts *telegram.Options)) int {
-	var session string
 	var help bool
 	var verbose bool
 
@@ -43,6 +43,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	}
 	authModule := auth.NewModule(opts)
 	scanModule := scan.NewModule(opts)
+	monitorModule := monitor.NewModule(opts, scanModule.Service())
 
 	root := &cobra.Command{
 		Use:           "tghunt",
@@ -72,7 +73,7 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "mostra o log")
 	root.AddCommand(withUsage(runErrors(authModule.Command())))
 	root.AddCommand(runErrors(scanModule.Command()))
-	root.AddCommand(newMonitor(stdout, &session, &verbose, scanModule.Service()))
+	root.AddCommand(withUsage(runErrors(monitorModule.Command())))
 
 	if args == nil {
 		args = []string{}

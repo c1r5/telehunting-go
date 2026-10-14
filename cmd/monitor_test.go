@@ -5,14 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io"
 	"os"
-	"os/signal"
 	"testing"
 	"time"
 
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
+	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/internal/monitor"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -133,41 +135,39 @@ func TestMonitorRun(t *testing.T) {
 	db.Close()
 
 	var cancel context.CancelFunc
-	var calls []monitorScanCall
+	var calls []monitor.ScanCall
 	var inputs []string
 	var gaps [][2]int32
 	var pauses []time.Duration
 	mode := "round"
-	restore := func() {
-		monitorContext = func() (context.Context, context.CancelFunc) {
-			return signalNotifyMonitor()
-		}
-		monitorClock = time.Now
-		monitorPause = waitMonitor
-		monitorGap = randomMonitorDelay
-		monitorVisit = scanMonitorTarget
+	hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession := monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session
+	t.Cleanup(func() {
+		monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session = hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession
+	})
+	monitor.Session = func(ctx context.Context, _ *coretelegram.TelegramClient, fn func(context.Context) error) error {
+		return fn(ctx)
 	}
-	t.Cleanup(restore)
-	monitorContext = func() (context.Context, context.CancelFunc) {
+	monitor.Context = func() (context.Context, context.CancelFunc) {
 		var ctx context.Context
 		ctx, cancel = context.WithCancel(context.Background())
 		return ctx, cancel
 	}
-	monitorPause = func(_ context.Context, duration time.Duration) error {
+	monitor.Pause = func(_ context.Context, duration time.Duration) error {
 		pauses = append(pauses, duration)
 		if duration >= time.Minute {
 			return context.Canceled
 		}
 		return nil
 	}
-	monitorGap = func(minimum, maximum int32) time.Duration {
+	monitor.Gap = func(minimum, maximum int32) time.Duration {
 		gaps = append(gaps, [2]int32{minimum, maximum})
 		return 0
 	}
-	monitorVisit = func(ctx context.Context, _ *scan.Service, input, _ string, options monitorScanCall, log io.Writer, _ bool) error {
-		if log == nil {
+	monitor.Visit = func(ctx context.Context, _ *scan.Service, cfg *config.Config, options monitor.ScanCall, logger log.Logger) error {
+		if logger == nil {
 			t.Errorf("log nil")
 		}
+		input := cfg.Seeds[0]
 		inputs = append(inputs, input)
 		calls = append(calls, options)
 		if mode == "interrupt" && input == "https://t.me/outro" {
@@ -265,10 +265,6 @@ func TestMonitorRun(t *testing.T) {
 	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
-}
-
-func signalNotifyMonitor() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt)
 }
 
 func readMonitorState(t *testing.T, dsn string) model.MonitorState {

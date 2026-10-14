@@ -1,49 +1,36 @@
-package cmd
+package monitor
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
-	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
-	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/spf13/cobra"
-	"gorm.io/gorm"
 )
 
-func newMonitorStatus(verbose *bool) *cobra.Command {
+func newStatus(svc *Service) *cobra.Command {
 	return &cobra.Command{
 		Use:           "status",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(*verbose))).DB()
+			db, err := svc.database.DB()
 			if err != nil {
-				return &runError{err: err}
+				return err
 			}
-			var row model.MonitorState
-			err = db.First(&row, 1).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return &config.FieldError{Field: "monitor_state"}
-			}
+			row, err := readState(db)
 			if err != nil {
-				return &runError{err: err}
+				return err
 			}
-			_, err = io.WriteString(command.OutOrStdout(), formatMonitorStatus(row))
-			if err != nil {
-				return &runError{err: err}
-			}
-			return nil
+			_, err = io.WriteString(command.OutOrStdout(), formatStatus(row))
+			return err
 		},
 	}
 }
 
-func formatMonitorStatus(row model.MonitorState) string {
+func formatStatus(row model.MonitorState) string {
 	return field("status", row.Status) +
 		field("round", fmt.Sprintf("%d", row.Round)) +
 		field("started", formatUnix(row.LastStartedAt)) +

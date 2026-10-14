@@ -73,6 +73,18 @@ func New(w io.Writer, opts ...Option) Logger {
 	return newLogger(w, color, verbose)
 }
 
+// Redirect devolve um logger em w que segue o verbose de l. A cor depende de w.
+func Redirect(l Logger, w io.Writer) Logger {
+	base, ok := l.(*logger)
+	if !ok {
+		return l
+	}
+	if w == nil {
+		w = io.Discard
+	}
+	return newLogger(w, terminal(w), base.verbose)
+}
+
 func newLogger(w io.Writer, color bool, verbose *atomic.Bool) *logger {
 	cw := zerolog.ConsoleWriter{
 		Out:        &oneWrite{dst: w},
