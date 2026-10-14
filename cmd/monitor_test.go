@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/internal/scan"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -164,7 +164,7 @@ func TestMonitorRun(t *testing.T) {
 		gaps = append(gaps, [2]int32{minimum, maximum})
 		return 0
 	}
-	monitorVisit = func(ctx context.Context, input, _ string, options monitorScanCall, _ func(int, string, *telegram.Options), log io.Writer, _ bool) error {
+	monitorVisit = func(ctx context.Context, _ *scan.Service, input, _ string, options monitorScanCall, log io.Writer, _ bool) error {
 		if log == nil {
 			t.Errorf("log nil")
 		}

@@ -7,10 +7,12 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
 	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/auth"
 	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
 )
 
@@ -36,9 +38,11 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	opts := module.ModuleOptions{
 		Client:   client,
 		Telegram: coretelegram.NewService(client, logger),
+		Database: database.NewProvider(logger),
 		Logger:   logger,
 	}
 	authModule := auth.NewModule(opts)
+	scanModule := scan.NewModule(opts)
 
 	root := &cobra.Command{
 		Use:           "tghunt",
@@ -67,8 +71,8 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "mostra o log")
 	root.AddCommand(withUsage(runErrors(authModule.Command())))
-	root.AddCommand(newScan(stdout, stderr, &session, &verbose, setup))
-	root.AddCommand(newMonitor(stdout, &session, &verbose, setup))
+	root.AddCommand(runErrors(scanModule.Command()))
+	root.AddCommand(newMonitor(stdout, &session, &verbose, scanModule.Service()))
 
 	if args == nil {
 		args = []string{}

@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/log"
@@ -86,19 +83,15 @@ func (b *eventBus) listen() <-chan Event { return b.events }
 
 func (b *eventBus) close() { close(b.events) }
 
-// Options reúne o contexto, a config, o log e o setup da sessão.
-// Context nil usa context.Background(). Log nil descarta os logs.
-// Verbose segue para o logger. Falso descarta as linhas e mantém o writer.
+// Request pede um scan ao Service.
 // ID vazio gera scan-<unixnano>. NoState não grava scan-state.json.
 // LookbackSeconds já preenchido na config permanece, com as palavras-chave dela.
-type Options struct {
-	Context context.Context
+// Log troca o logger do módulo só nesta execução.
+type Request struct {
 	Config  *config.Config
-	Log     io.Writer
-	Verbose bool
-	Setup   telegram.Setup
 	ID      string
 	NoState bool
+	Log     log.Logger
 }
 
 type parsed struct {
@@ -107,27 +100,18 @@ type parsed struct {
 	view Entry
 }
 
-// Run publica cada alvo na ordem da onda, os links agregados e um evento terminal.
+// Scan publica cada alvo na ordem da onda, os links agregados e um evento terminal.
 // O canal é o barramento de eventos. O consumidor lê até ele fechar.
 // Sucesso termina com o relatório final. Erro termina com o erro e o relatório parcial.
-// Cancelamento marca o evento terminal.
-func Run(opt *Options) <-chan Event {
+// Cancelamento marca o evento terminal. Um ctx com sessão aberta reaproveita a sessão.
+func (s *Service) Scan(ctx context.Context, req Request) <-chan Event {
 	bus := newEventBus()
 	go func() {
 		defer bus.close()
-		if opt == nil {
-			bus.publish(Event{Kind: ErrorEvent, Err: errors.New("scan options nil")})
-			return
-		}
-		ctx := opt.Context
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		log := opt.Log
-		if log == nil {
-			log = io.Discard
-		}
-		report, err := run(ctx, opt.Config, log, opt.Verbose, opt.Setup, opt.ID, opt.NoState, bus.publish)
+		report, err := s.run(ctx, req, bus.publish)
 		terminal := Event{Report: report, Canceled: ctx.Err() != nil}
 		if err != nil {
 			terminal.Kind = ErrorEvent
@@ -142,7 +126,8 @@ func Run(opt *Options) <-chan Event {
 
 // run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func run(ctx context.Context, cfg *config.Config, w io.Writer, verbose bool, setup telegram.Setup, scanID string, noState bool, emit func(Event)) (Report, error) {
+func (s *Service) run(ctx context.Context, req Request, emit func(Event)) (Report, error) {
+	cfg := req.Config
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -150,20 +135,23 @@ func run(ctx context.Context, cfg *config.Config, w io.Writer, verbose bool, set
 	if flood == 0 {
 		flood = 30 * time.Second
 	}
-	logger := log.New(w, log.WithVerbose(verbose))
-	client := telegram.NewTelegramClient(logger, setup)
-	client.Configure(telegram.Options{Path: cfg.Session, Flood: flood})
-	opened := &runner{Log: logger, Telegram: telegram.NewService(client, logger), client: client}
+	s.client.Configure(telegram.Options{Path: cfg.Session, Flood: flood})
+	opened := &runner{Log: s.logger, Telegram: s.telegram, client: s.client}
+	if req.Log != nil {
+		opened.Log = req.Log
+		opened.Telegram = telegram.NewService(s.client, req.Log)
+	}
 	if cfg.LookbackSeconds < 1 {
 		return Report{}, &config.FieldError{Field: "lookback_seconds"}
 	}
 	if cfg.Messages.Keywords == nil {
 		cfg.Messages.Keywords = []string{}
 	}
-	db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(verbose))).DB()
+	db, err := s.database.DB()
 	if err != nil {
 		return Report{}, err
 	}
+	scanID, noState := req.ID, req.NoState
 	if scanID == "" {
 		scanID = fmt.Sprintf("scan-%d", time.Now().UnixNano())
 	}
