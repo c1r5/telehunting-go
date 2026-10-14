@@ -51,8 +51,7 @@ type Options struct {
 // TelegramClient abre a sessão gravada pelo tdl a cada WithClient.
 type TelegramClient struct {
 	logger log.Logger
-	// setup recebe o app lido do bolt antes de conectar. O teste aponta o resolver para o cluster.
-	setup func(appID int, appHash string, opts *gotd.Options)
+	setup  Setup
 
 	mu   sync.Mutex
 	opts Options
@@ -61,7 +60,12 @@ type TelegramClient struct {
 
 type activeKey struct{}
 
-func NewTelegramClient(logger log.Logger, setup func(int, string, *gotd.Options)) *TelegramClient {
+type active struct {
+	client *TelegramClient
+	api    *tg.Client
+}
+
+func NewTelegramClient(logger log.Logger, setup Setup) *TelegramClient {
 	return &TelegramClient{logger: logger, setup: setup}
 }
 
@@ -80,8 +84,12 @@ func (c *TelegramClient) WithClient(ctx context.Context, fn func(ctx context.Con
 	if fn == nil {
 		return fmt.Errorf("fn nil")
 	}
-	if active, _ := ctx.Value(activeKey{}).(*TelegramClient); active == c {
-		return fn(ctx)
+	return c.withAPI(ctx, func(ctx context.Context, _ *tg.Client) error { return fn(ctx) })
+}
+
+func (c *TelegramClient) withAPI(ctx context.Context, fn func(context.Context, *tg.Client) error) error {
+	if cur, ok := ctx.Value(activeKey{}).(active); ok && cur.client == c {
+		return fn(ctx, cur.api)
 	}
 
 	c.mu.Lock()
@@ -114,11 +122,12 @@ func (c *TelegramClient) WithClient(ctx context.Context, fn func(ctx context.Con
 			return err
 		}
 		if !status.Authorized {
-			return fmt.Errorf("sessão não autorizada")
+			return ErrUnauthorized
 		}
-		c.setAPI(client.API())
+		api := client.API()
+		c.setAPI(api)
 		defer c.setAPI(nil)
-		return fn(context.WithValue(ctx, activeKey{}, c))
+		return fn(context.WithValue(ctx, activeKey{}, active{client: c, api: api}), api)
 	})
 }
 
