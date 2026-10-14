@@ -102,12 +102,11 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup
 }
 
 func applyScanWindow(cfg *config.Config, verbose bool) error {
-	db, err := openDB(verbose)
+	db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(verbose))).DB()
 	if err != nil {
-		return err
+		return &runError{err: err}
 	}
-	defer db.Close()
-	row, words, err := database.ReadMonitorConfig(db.Gorm())
+	row, words, err := database.ReadMonitorConfig(db)
 	if err != nil {
 		return err
 	}

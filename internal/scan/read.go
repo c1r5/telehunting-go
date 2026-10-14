@@ -10,7 +10,6 @@ import (
 	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
 const messageGap = 100 * time.Millisecond
@@ -23,14 +22,14 @@ var errHistoryDone = errors.New("histórico encerrado")
 var _ contracts.History = telegramHistory{}
 
 type telegramHistory struct {
-	app    *app.Core
+	app    *runner
 	chat   telegram.ChatInfo
 	since  int64
 	scanID string
 	entry  model.RawMessage
 }
 
-func readHistory(ctx context.Context, app *app.Core, chat telegram.ChatInfo, display string, since int64, entry model.RawMessage, start cursor, onPage func(cursor)) (int, []SourceText, bool) {
+func readHistory(ctx context.Context, app *runner, chat telegram.ChatInfo, display string, since int64, entry model.RawMessage, start cursor, onPage func(cursor)) (int, []SourceText, bool) {
 	var keywords []string
 	if app != nil {
 		keywords = app.Config.Messages.Keywords
@@ -164,14 +163,14 @@ func (h telegramHistory) store(item telegram.Message) error {
 	row.HasAttachment = item.HasAttachment
 	row.Raw = model.JSON(item.Raw)
 	row.ScannedAt = time.Now().Unix()
-	err := h.app.DB.Gorm().Create(&row).Error
+	err := h.app.DB.Create(&row).Error
 	if err != nil && strings.Contains(err.Error(), "uidx_raw_message") {
 		return nil
 	}
 	return err
 }
 
-func fillDescriptions(ctx context.Context, app *app.Core, links []Link) {
+func fillDescriptions(ctx context.Context, app *runner, links []Link) {
 	for i := range links {
 		if ctx.Err() != nil {
 			return
@@ -183,7 +182,7 @@ func fillDescriptions(ctx context.Context, app *app.Core, links []Link) {
 	}
 }
 
-func describe(ctx context.Context, app *app.Core, username string) string {
+func describe(ctx context.Context, app *runner, username string) string {
 	chat, err := app.Telegram.ResolveLink(ctx, telegram.Link{Username: username})
 	if err != nil {
 		return ""

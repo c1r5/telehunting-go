@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/app"
 	"github.com/nxxhx/telehunting-go/internal/log"
 )
 
@@ -144,7 +142,7 @@ func Run(opt *Options) <-chan Event {
 
 // run resolve as sementes e os links até o nível pedido.
 // cfg já vem montado. RateLimit 0 vira flood de 30s. Cancelar ctx devolve o que já foi resolvido e err nil.
-func run(ctx context.Context, cfg *config.Config, log io.Writer, verbose bool, setup telegram.Setup, scanID string, noState bool, emit func(Event)) (Report, error) {
+func run(ctx context.Context, cfg *config.Config, w io.Writer, verbose bool, setup telegram.Setup, scanID string, noState bool, emit func(Event)) (Report, error) {
 	if cfg == nil {
 		return Report{}, fmt.Errorf("config nil")
 	}
@@ -152,29 +150,20 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, verbose bool, s
 	if flood == 0 {
 		flood = 30 * time.Second
 	}
-	opened, err := app.Open(app.Options{
-		Log:     log,
-		Verbose: verbose,
-		Session: telegram.Options{
-			Path:  cfg.Session,
-			Flood: flood,
-		},
-		Setup: setup,
-	})
-	if err != nil {
-		return Report{}, err
-	}
+	logger := log.New(w, log.WithVerbose(verbose))
+	client := telegram.NewTelegramClient(logger, setup)
+	client.Configure(telegram.Options{Path: cfg.Session, Flood: flood})
+	opened := &runner{Log: logger, Telegram: telegram.NewService(client, logger), client: client}
 	if cfg.LookbackSeconds < 1 {
 		return Report{}, &config.FieldError{Field: "lookback_seconds"}
 	}
 	if cfg.Messages.Keywords == nil {
 		cfg.Messages.Keywords = []string{}
 	}
-	db, err := openDatabase(verbose)
+	db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(verbose))).DB()
 	if err != nil {
 		return Report{}, err
 	}
-	defer db.Close()
 	if scanID == "" {
 		scanID = fmt.Sprintf("scan-%d", time.Now().UnixNano())
 	}
@@ -271,7 +260,7 @@ func emitReport(emit func(Event), report Report) {
 	}
 }
 
-func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore, emit func(Event)) (Report, error) {
+func runScan(ctx context.Context, app *runner, items []parsed, seen map[string]struct{}, depth int, st *stateStore, emit func(Event)) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
 	var finalizeErr error
 	err := app.Run(ctx, func(ctx context.Context) error {
@@ -316,7 +305,7 @@ type scanned struct {
 	include bool
 }
 
-func walk(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, limit int, st *stateStore, emit func(Event)) error {
+func walk(ctx context.Context, app *runner, items []parsed, seen map[string]struct{}, limit int, st *stateStore, emit func(Event)) error {
 	level := st.level()
 	current := items
 	for {
@@ -378,7 +367,7 @@ type waveJob struct {
 	item  parsed
 }
 
-func runWave(ctx context.Context, app *app.Core, items []parsed, st *stateStore) []scanned {
+func runWave(ctx context.Context, app *runner, items []parsed, st *stateStore) []scanned {
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
@@ -413,7 +402,7 @@ func runWave(ctx context.Context, app *app.Core, items []parsed, st *stateStore)
 	return batch
 }
 
-func scanItem(ctx context.Context, app *app.Core, item parsed, index int, st *stateStore) scanned {
+func scanItem(ctx context.Context, app *runner, item parsed, index int, st *stateStore) scanned {
 	if app == nil {
 		return scanned{}
 	}
@@ -462,19 +451,6 @@ func scanItem(ctx context.Context, app *app.Core, item parsed, index int, st *st
 	}
 	app.Log.Info(operationLine(view, status, len(CollectLinks(texts)), time.Since(start), true, true))
 	return scanned{entry: view, texts: texts, include: true}
-}
-
-func openDatabase(verbose bool) (*database.DB, error) {
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	if dsn == "" {
-		return nil, &config.FieldError{Field: "database_url"}
-	}
-	db, err := database.Open(dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.Gorm().Logger = log.Gorm(os.Stderr, verbose)
-	return db, nil
 }
 
 func historyEntry(scanID string, view Entry) model.RawMessage {
@@ -531,7 +507,7 @@ func schedule(mentions map[string]*mention, seen map[string]struct{}, depth int)
 	return out
 }
 
-func resolve(ctx context.Context, app *app.Core, seed Seed) (Entry, telegram.ChatInfo, bool, error) {
+func resolve(ctx context.Context, app *runner, seed Seed) (Entry, telegram.ChatInfo, bool, error) {
 	view := Entry{Input: seed.Input, Normalized: seed.Normalized}
 	if app != nil {
 		app.Log.Info(fmt.Sprintf("resolvendo %s", seed.Input))

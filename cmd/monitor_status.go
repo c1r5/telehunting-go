@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
 )
@@ -19,13 +22,12 @@ func newMonitorStatus(verbose *bool) *cobra.Command {
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			db, err := openDB(*verbose)
+			db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(*verbose))).DB()
 			if err != nil {
-				return err
+				return &runError{err: err}
 			}
-			defer db.Close()
 			var row model.MonitorState
-			err = db.Gorm().First(&row, 1).Error
+			err = db.First(&row, 1).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return &config.FieldError{Field: "monitor_state"}
 			}

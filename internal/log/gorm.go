@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	gormlogger "gorm.io/gorm/logger"
 )
 
-// Gorm devolve o logger de SQL. A escrita segue WithVerbose do logger interno.
+// Gorm devolve o logger de SQL, sem cor, no destino de l e seguindo o verbose de l.
 // Registro ausente não vira linha. A SQL sai sem os valores dos parâmetros.
-func Gorm(w io.Writer, verbose bool) gormlogger.Interface {
-	return &gormLog{
-		lg: New(w, WithVerbose(verbose), WithColor(false)),
+func Gorm(l Logger) gormlogger.Interface {
+	if base, ok := l.(*logger); ok {
+		return &gormLog{lg: newLogger(base.w, false, base.verbose)}
 	}
+	return &gormLog{lg: l}
 }
 
 type gormLog struct {

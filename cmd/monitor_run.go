@@ -15,6 +15,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
 	"gorm.io/gorm"
@@ -71,16 +72,11 @@ func newMonitorRun(stdout io.Writer, sessionPath *string, verbose *bool, setup f
 	return command
 }
 
-func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, verbose bool) (retErr error) {
-	db, err := openDB(verbose)
+func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, verbose bool) error {
+	db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(verbose))).DB()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			retErr = errors.Join(retErr, closeErr)
-		}
-	}()
 	return runMonitorWith(ctx, db, sessionPath, setup, stdout, monitorRuntime{
 		now:   monitorClock,
 		wait:  monitorPause,
@@ -91,17 +87,17 @@ func runMonitorProcess(ctx context.Context, sessionPath string, setup func(int, 
 	})
 }
 
-func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, runtime monitorRuntime) (retErr error) {
-	settings, globalKeywords, err := database.ReadMonitorConfig(db.Gorm())
+func runMonitorWith(ctx context.Context, db *gorm.DB, sessionPath string, setup func(int, string, *telegram.Options), stdout io.Writer, runtime monitorRuntime) (retErr error) {
+	settings, globalKeywords, err := database.ReadMonitorConfig(db)
 	if err != nil {
 		return err
 	}
-	round, err := claimMonitor(db.Gorm(), runtime.now())
+	round, err := claimMonitor(db, runtime.now())
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := releaseMonitor(db.Gorm(), runtime.now()); err != nil {
+		if err := releaseMonitor(db, runtime.now()); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
 	}()
@@ -109,19 +105,19 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 	firstRound := true
 	for {
 		if !firstRound {
-			settings, globalKeywords, err = database.ReadMonitorConfig(db.Gorm())
+			settings, globalKeywords, err = database.ReadMonitorConfig(db)
 			if err != nil {
 				return err
 			}
 		}
 		firstRound = false
 		startedAt := runtime.now()
-		targets, err := loadMonitorTargets(db.Gorm(), settings.LookbackSeconds, globalKeywords)
+		targets, err := loadMonitorTargets(db, settings.LookbackSeconds, globalKeywords)
 		if err != nil {
 			return err
 		}
 		round++
-		if err := beginMonitorRound(db.Gorm(), round, int32(len(targets)), startedAt); err != nil {
+		if err := beginMonitorRound(db, round, int32(len(targets)), startedAt); err != nil {
 			return err
 		}
 
@@ -130,12 +126,12 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 		for start := 0; start < len(targets); start += int(settings.BatchSize) {
 			batch := targets[start:min(start+int(settings.BatchSize), len(targets))]
 			batches++
-			if err := updateMonitor(db.Gorm(), runtime.now(), map[string]any{"current_batch": int32(batches)}); err != nil {
+			if err := updateMonitor(db, runtime.now(), map[string]any{"current_batch": int32(batches)}); err != nil {
 				return err
 			}
 			for _, target := range batch {
 				if ctx.Err() != nil {
-					if err := markMonitorInterrupted(db.Gorm(), runtime.now()); err != nil {
+					if err := markMonitorInterrupted(db, runtime.now()); err != nil {
 						return errors.Join(errMonitorInterrupted, err)
 					}
 					return errMonitorInterrupted
@@ -147,7 +143,7 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 				}
 				scanErr := runtime.scanTarget(ctx, target.row.Input, sessionPath, call, setup, stdout)
 				if ctx.Err() != nil {
-					if err := markMonitorInterrupted(db.Gorm(), runtime.now()); err != nil {
+					if err := markMonitorInterrupted(db, runtime.now()); err != nil {
 						return errors.Join(errMonitorInterrupted, err)
 					}
 					return errMonitorInterrupted
@@ -157,7 +153,7 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 				if scanErr != nil {
 					updates["last_error"] = scanErr.Error()
 				}
-				if err := updateMonitor(db.Gorm(), runtime.now(), updates); err != nil {
+				if err := updateMonitor(db, runtime.now(), updates); err != nil {
 					return err
 				}
 			}
@@ -165,7 +161,7 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 				delay := runtime.delay(settings.DelayMinSeconds, settings.DelayMaxSeconds)
 				if err := runtime.wait(ctx, delay); err != nil {
 					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-						if updateErr := markMonitorInterrupted(db.Gorm(), runtime.now()); updateErr != nil {
+						if updateErr := markMonitorInterrupted(db, runtime.now()); updateErr != nil {
 							return errors.Join(errMonitorInterrupted, updateErr)
 						}
 						return errMonitorInterrupted
@@ -176,7 +172,7 @@ func runMonitorWith(ctx context.Context, db *database.DB, sessionPath string, se
 		}
 
 		finishedAt := runtime.now()
-		if err := updateMonitor(db.Gorm(), finishedAt, map[string]any{
+		if err := updateMonitor(db, finishedAt, map[string]any{
 			"last_finished_at": finishedAt.Unix(),
 			"targets_done":     done,
 		}); err != nil {

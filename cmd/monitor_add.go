@@ -3,7 +3,6 @@ package cmd
 import (
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
@@ -25,13 +24,12 @@ func newMonitorAdd(verbose *bool) *cobra.Command {
 			if err != nil {
 				return &config.FieldError{Field: "monitor_target"}
 			}
-			db, err := openDB(*verbose)
+			db, err := database.NewProvider(log.New(os.Stderr, log.WithVerbose(*verbose))).DB()
 			if err != nil {
-				return err
+				return &runError{err: err}
 			}
-			defer db.Close()
 			var count int64
-			if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", seed.Normalized).Count(&count).Error; err != nil {
+			if err := db.Model(&model.MonitorTarget{}).Where("normalized = ?", seed.Normalized).Count(&count).Error; err != nil {
 				return &runError{err: err}
 			}
 			if count > 0 {
@@ -43,24 +41,11 @@ func newMonitorAdd(verbose *bool) *cobra.Command {
 				Enabled:    true,
 				CreatedAt:  time.Now().Unix(),
 			}
-			if err := db.Gorm().Create(&row).Error; err != nil {
+			if err := db.Create(&row).Error; err != nil {
 				return &runError{err: err}
 			}
 			return nil
 		},
 	}
 	return command
-}
-
-func openDB(verbose bool) (*database.DB, error) {
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	if dsn == "" {
-		return nil, &config.FieldError{Field: "database_url"}
-	}
-	db, err := database.Open(dsn)
-	if err != nil {
-		return nil, &runError{err: err}
-	}
-	db.Gorm().Logger = log.Gorm(os.Stderr, verbose)
-	return db, nil
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -17,6 +18,8 @@ type Logger interface {
 	Info(message string)
 	Warn(message string)
 	Error(message string)
+	// SetVerbose liga ou desliga a escrita, também nos loggers derivados deste.
+	SetVerbose(enabled bool)
 }
 
 // Option altera o logger criado por New.
@@ -45,7 +48,8 @@ func WithVerbose(enabled bool) Option {
 
 type logger struct {
 	z       zerolog.Logger
-	verbose bool
+	w       io.Writer
+	verbose *atomic.Bool
 }
 
 // New escreve em w. Um w nil vai para io.Discard.
@@ -64,7 +68,12 @@ func New(w io.Writer, opts ...Option) Logger {
 	if s.colorSet {
 		color = s.color
 	}
+	verbose := &atomic.Bool{}
+	verbose.Store(s.verbose)
+	return newLogger(w, color, verbose)
+}
 
+func newLogger(w io.Writer, color bool, verbose *atomic.Bool) *logger {
 	cw := zerolog.ConsoleWriter{
 		Out:        &oneWrite{dst: w},
 		NoColor:    true,
@@ -80,8 +89,10 @@ func New(w io.Writer, opts ...Option) Logger {
 		FormatCaller:    formatCaller,
 		FormatMessage:   formatMessage,
 	}
-	return &logger{z: zerolog.New(cw), verbose: s.verbose}
+	return &logger{z: zerolog.New(cw), w: w, verbose: verbose}
 }
+
+func (l *logger) SetVerbose(enabled bool) { l.verbose.Store(enabled) }
 
 func (l *logger) Debug(message string) { l.emit(zerolog.DebugLevel, message) }
 func (l *logger) Info(message string)  { l.emit(zerolog.InfoLevel, message) }
@@ -89,7 +100,7 @@ func (l *logger) Warn(message string)  { l.emit(zerolog.WarnLevel, message) }
 func (l *logger) Error(message string) { l.emit(zerolog.ErrorLevel, message) }
 
 func (l *logger) emit(level zerolog.Level, message string) {
-	if !l.verbose {
+	if !l.verbose.Load() {
 		return
 	}
 	// skip 2 soma o default do zerolog: emit e o método público ficam de fora.
