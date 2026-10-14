@@ -1,24 +1,26 @@
-package session
+package telegram
 
 import (
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/gotd/td/bin"
-	"github.com/gotd/td/telegram"
+	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/iyear/tdl/core/middlewares/recovery"
 	"github.com/iyear/tdl/core/middlewares/retry"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"go.etcd.io/bbolt"
 )
 
-// Max é o maior tempo que a espera de flood dorme.
-const Max = 30 * time.Second
+// maxFlood é o maior tempo que a espera de flood dorme.
+const maxFlood = 30 * time.Second
 
 const (
 	defaultNamespace = "default"
@@ -42,45 +44,97 @@ const (
 type Options struct {
 	Path string
 
-	// Flood é a primeira espera do retry de FLOOD_WAIT. Zero mantém uma espera única de Max.
+	// Flood é a primeira espera do retry de FLOOD_WAIT. Zero mantém uma espera única de maxFlood.
 	Flood time.Duration
-
-	// Setup recebe o app lido do bolt antes de conectar. O teste aponta o resolver para o cluster.
-	Setup func(appID int, appHash string, opts *telegram.Options)
 }
 
-// Client é o port que sai da sessão.
-type Client interface {
-	Self(ctx context.Context) (*tg.User, error)
-	API() *tg.Client
+// TelegramClient abre a sessão gravada pelo tdl a cada WithClient.
+type TelegramClient struct {
+	logger log.Logger
+	setup  Setup
+
+	mu   sync.Mutex
+	opts Options
 }
 
-type gotdClient struct {
-	raw *telegram.Client
+type activeKey struct{}
+
+type active struct {
+	client *TelegramClient
+	api    *tg.Client
 }
 
-func (g gotdClient) Self(ctx context.Context) (*tg.User, error) {
-	return g.raw.Self(ctx)
+func NewTelegramClient(logger log.Logger, setup Setup) *TelegramClient {
+	return &TelegramClient{logger: logger, setup: setup}
 }
 
-func (g gotdClient) API() *tg.Client {
-	return g.raw.API()
+// Configure troca as opções da próxima sessão. A sessão aberta não muda.
+func (c *TelegramClient) Configure(opts Options) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opts = opts
 }
 
-// Run abre o cliente com a sessão já gravada e chama fn.
-// Arquivo, bucket ou chave ausente devolvem erro. Run não cria sessão.
-// Setup, quando existe, recebe as opções depois de montadas e antes de telegram.NewClient.
-func Run(ctx context.Context, opt Options, fn func(context.Context, Client) error) error {
+// WithClient abre o bolt, carrega a sessão, confere a autorização e chama fn.
+// Arquivo, bucket ou chave ausente devolvem erro. WithClient não cria sessão.
+// Um ctx derivado do fn de uma chamada ativa reaproveita a sessão: abrir de novo esperaria 1s
+// pelo lock do bolt e falharia.
+func (c *TelegramClient) WithClient(ctx context.Context, fn func(ctx context.Context) error) error {
 	if fn == nil {
 		return fmt.Errorf("fn nil")
 	}
+	return c.withAPI(ctx, func(ctx context.Context, _ *tg.Client) error { return fn(ctx) })
+}
 
-	path, ns, err := opt.file()
+func (c *TelegramClient) withAPI(ctx context.Context, fn func(context.Context, *tg.Client) error) error {
+	if cur, ok := ctx.Value(activeKey{}).(active); ok && cur.client == c {
+		return fn(ctx, cur.api)
+	}
+
+	c.mu.Lock()
+	opts := c.opts
+	c.mu.Unlock()
+
+	store, appID, appHash, err := c.openSession(ctx, opts)
 	if err != nil {
 		return err
 	}
+	defer c.closeSession(store)
+
+	tgOpts := gotd.Options{
+		SessionStorage: store,
+		Middlewares: []gotd.Middleware{
+			recovery.New(ctx, newBackoff()),
+			retry.New(5),
+			floodWait{base: opts.Flood},
+		},
+		ReconnectionBackoff: func() backoff.BackOff { return newBackoff() },
+	}
+	if c.setup != nil {
+		c.setup(appID, appHash, &tgOpts)
+	}
+
+	client := gotd.NewClient(appID, appHash, tgOpts)
+	return client.Run(ctx, func(ctx context.Context) error {
+		status, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !status.Authorized {
+			return ErrUnauthorized
+		}
+		api := client.API()
+		return fn(context.WithValue(ctx, activeKey{}, active{client: c, api: api}), api)
+	})
+}
+
+func (c *TelegramClient) openSession(ctx context.Context, opts Options) (*boltSession, int, string, error) {
+	path, ns, err := opts.file()
+	if err != nil {
+		return nil, 0, "", err
+	}
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("sessão %s: %w", path, err)
+		return nil, 0, "", fmt.Errorf("sessão %s: %w", path, err)
 	}
 
 	db, err := bbolt.Open(path, 0o600, &bbolt.Options{
@@ -88,43 +142,24 @@ func Run(ctx context.Context, opt Options, fn func(context.Context, Client) erro
 		FreelistType: bbolt.FreelistArrayType,
 	})
 	if err != nil {
-		return fmt.Errorf("abrir sessão: %w", err)
+		return nil, 0, "", fmt.Errorf("abrir sessão: %w", err)
 	}
-	defer db.Close()
 
 	store := &boltSession{db: db, bucket: []byte(ns)}
 	if _, err := store.LoadSession(ctx); err != nil {
-		return err
+		c.closeSession(store)
+		return nil, 0, "", err
 	}
 	appID, appHash, err := store.app()
 	if err != nil {
-		return err
+		c.closeSession(store)
+		return nil, 0, "", err
 	}
+	return store, appID, appHash, nil
+}
 
-	tgOpts := telegram.Options{
-		SessionStorage: store,
-		Middlewares: []telegram.Middleware{
-			recovery.New(ctx, newBackoff()),
-			retry.New(5),
-			floodWait{base: opt.Flood},
-		},
-		ReconnectionBackoff: func() backoff.BackOff { return newBackoff() },
-	}
-	if opt.Setup != nil {
-		opt.Setup(appID, appHash, &tgOpts)
-	}
-
-	client := telegram.NewClient(appID, appHash, tgOpts)
-	return client.Run(ctx, func(ctx context.Context) error {
-		status, err := client.Auth().Status(ctx)
-		if err != nil {
-			return err
-		}
-		if !status.Authorized {
-			return fmt.Errorf("sessão não autorizada")
-		}
-		return fn(ctx, gotdClient{raw: client})
-	})
+func (c *TelegramClient) closeSession(store *boltSession) {
+	_ = store.db.Close()
 }
 
 func (o Options) file() (path, namespace string, err error) {
@@ -156,7 +191,7 @@ type floodWait struct {
 	base time.Duration
 }
 
-func (f floodWait) Handle(next tg.Invoker) telegram.InvokeFunc {
+func (f floodWait) Handle(next tg.Invoker) gotd.InvokeFunc {
 	return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
 		if f.base <= 0 {
 			return waitFloodOnce(ctx, next, input, output)
@@ -203,8 +238,8 @@ func waitFloodOnce(ctx context.Context, next tg.Invoker, input bin.Encoder, outp
 	if !ok || d <= 0 {
 		return err
 	}
-	if d > Max {
-		d = Max
+	if d > maxFlood {
+		d = maxFlood
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()

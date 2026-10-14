@@ -116,7 +116,14 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("stdout json = %s", stdout.String())
 	}
 
-	var got account
+	var got struct {
+		ID        int64  `json:"id"`
+		Username  string `json:"username"`
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+		Phone     string `json:"phone"`
+		Bot       bool   `json:"bot"`
+	}
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,9 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
+	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/internal/module"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"go.uber.org/zap"
 )
@@ -46,7 +49,7 @@ func TestScan(t *testing.T) {
 	var maxFlight atomic.Int32
 	secondJoin := make(chan struct{})
 	var onceSecond sync.Once
-	scan.JoinObserver = func() func() {
+	coretelegram.JoinObserver = func() func() {
 		n := flight.Add(1)
 		for {
 			old := maxFlight.Load()
@@ -63,7 +66,7 @@ func TestScan(t *testing.T) {
 		}
 		return func() { flight.Add(-1) }
 	}
-	t.Cleanup(func() { scan.JoinObserver = nil })
+	t.Cleanup(func() { coretelegram.JoinObserver = nil })
 	var blockB atomic.Bool
 	var once sync.Once
 	bStarted := make(chan struct{})
@@ -500,17 +503,12 @@ func TestScan(t *testing.T) {
 			close(done)
 			return
 		}
-		if fileErr = applyScanWindow(ready, false); fileErr != nil {
+		if fileErr = scanWindow(ready); fileErr != nil {
 			runErr = fileErr
 			close(done)
 			return
 		}
-		for event := range scan.Run(&scan.Options{
-			Context: runCtx,
-			Config:  ready,
-			Log:     io.Discard,
-			Setup:   setup,
-		}) {
+		for event := range newScanService(setup).Scan(runCtx, scan.Request{Config: ready}) {
 			switch event.Kind {
 			case scan.EntryEvent:
 				streamEntries = append(streamEntries, event.Entry)
@@ -780,7 +778,7 @@ func TestScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := applyScanWindow(eventConfig, false); err != nil {
+	if err := scanWindow(eventConfig); err != nil {
 		t.Fatal(err)
 	}
 	var streamedEntries []scan.Entry
@@ -788,11 +786,7 @@ func TestScan(t *testing.T) {
 	var final scan.Event
 	terminalSeen := false
 	sawLink := false
-	for event := range scan.Run(&scan.Options{
-		Context: ctx,
-		Config:  eventConfig,
-		Setup:   setup,
-	}) {
+	for event := range newScanService(setup).Scan(ctx, scan.Request{Config: eventConfig}) {
 		if terminalSeen {
 			t.Fatalf("event after terminal event: %+v", event)
 		}
@@ -908,4 +902,29 @@ func setScanKeywords(t *testing.T, words []string) {
 	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Update("keywords", model.JSON(raw)).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func newScanService(setup coretelegram.Setup) *scan.Service {
+	logger := log.New(io.Discard)
+	client := coretelegram.NewTelegramClient(logger, setup)
+	return scan.NewModule(module.ModuleOptions{
+		Client:   client,
+		Telegram: coretelegram.NewService(client, logger),
+		Database: database.NewProvider(logger),
+		Logger:   logger,
+	}).Service()
+}
+
+func scanWindow(cfg *config.Config) error {
+	db, err := database.NewProvider(log.New(io.Discard)).DB()
+	if err != nil {
+		return err
+	}
+	row, words, err := database.ReadMonitorConfig(db)
+	if err != nil {
+		return err
+	}
+	cfg.LookbackSeconds = row.LookbackSeconds
+	cfg.Messages.Keywords = append([]string(nil), words...)
+	return nil
 }

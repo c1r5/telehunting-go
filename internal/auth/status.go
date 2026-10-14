@@ -1,17 +1,15 @@
-package cmd
+package auth
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/gotd/td/telegram"
-	"github.com/gotd/td/tg"
-	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -25,83 +23,36 @@ type account struct {
 	Bot       bool   `json:"bot"`
 }
 
-func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+// newStatus lê a conta da sessão. --session chega ao cliente pelo PersistentPreRunE da raiz.
+func newStatus(svc *service) *cobra.Command {
+	var session string
 	var asJSON bool
-	var command *cobra.Command
-	command = &cobra.Command{
+	command := &cobra.Command{
 		Use:           "status",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			cfg := &config.Config{}
-			if command.Flags().Changed("session") {
-				cfg.Flag.Session = sessionPath
-			}
-			if command.Flags().Changed("json") {
-				v := asJSON
-				cfg.Flag.JSON = &v
-			}
-			cfg, err := config.FromFlags(cfg)
-			if err != nil {
-				return err
-			}
-			cfg, err = config.NewConfig(cfg)
-			if err != nil {
-				return err
-			}
-			err = runStatus(context.Background(), stdout, cfg, setup)
-			if err != nil {
-				return &runError{err: err}
-			}
-			return nil
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runStatus(context.Background(), command.OutOrStdout(), svc, asJSON)
 		},
 	}
-	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
+	command.Flags().StringVar(&session, "session", "", "caminho do bolt")
 	command.Flags().BoolVar(&asJSON, "json", false, "imprime a conta em JSON")
 	return command
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *telegram.Options)) error {
-	var user *tg.User
-	err := session.Run(ctx, session.Options{
-		Path:  cfg.Session,
-		Flood: cfg.RateLimit,
-		Setup: setup,
-	}, func(ctx context.Context, client session.Client) error {
-		u, err := client.Self(ctx)
-		if err != nil {
-			return err
-		}
-		user = u
-		return nil
-	})
+func runStatus(ctx context.Context, stdout io.Writer, svc *service, asJSON bool) error {
+	a, err := svc.account(ctx)
 	if err != nil {
-		if unauthorized(err) && !cfg.JSON {
+		if errors.Is(err, telegram.ErrUnauthorized) && !asJSON {
 			return writeText(stdout, account{}, false)
 		}
 		return err
 	}
-	username, _ := user.GetUsername()
-	first, _ := user.GetFirstName()
-	last, _ := user.GetLastName()
-	phone, _ := user.GetPhone()
-	a := account{
-		ID:        user.ID,
-		Username:  username,
-		FirstName: first,
-		LastName:  last,
-		Phone:     phone,
-		Bot:       user.Bot,
-	}
-	if cfg.JSON {
+	if asJSON {
 		return writeAccount(stdout, a)
 	}
 	return writeText(stdout, a, true)
-}
-
-func unauthorized(err error) bool {
-	return strings.Contains(err.Error(), "sessão não autorizada")
 }
 
 func writeText(w io.Writer, a account, active bool) error {

@@ -1,31 +1,37 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/gotd/td/telegram"
-	"github.com/nxxhx/telehunting-go/core/config"
+	"github.com/nxxhx/telehunting-go/core/database"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
+	"github.com/nxxhx/telehunting-go/internal/auth"
+	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/internal/monitor"
+	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/spf13/cobra"
 )
-
-const usageText = "uso: tghunt [-v] auth status [--session PATH] [--json]\nuso: tghunt [-v] scan [--session PATH] --depth N --seed-channel=ALVO [--rate-limit DUR] [--continue] [-o FILE]\nuso: tghunt [-v] monitor add ALVO\nuso: tghunt [-v] monitor status\nuso: tghunt [-v] monitor run [--session PATH]\n"
-
-var errUsage = errors.New("usage")
-
-type runError struct{ err error }
-
-func (e *runError) Error() string { return e.err.Error() }
-
-func (e *runError) Unwrap() error { return e.err }
 
 // Execute despacha os argumentos do tghunt.
 // setup nil deixa o resolver do cliente. O teste aponta o cluster.
 func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appHash string, opts *telegram.Options)) int {
-	var session string
 	var help bool
 	var verbose bool
+
+	logger := log.New(stderr)
+	client := coretelegram.NewTelegramClient(logger, setup)
+	opts := module.ModuleOptions{
+		Client:   client,
+		Telegram: coretelegram.NewService(client, logger),
+		Database: database.NewProvider(logger),
+		Logger:   logger,
+	}
+	scanModule := scan.NewModule(opts)
+	monitorModule := monitor.NewModule(opts, scanModule.Service())
+	authModule := auth.NewModule(opts)
 
 	root := &cobra.Command{
 		Use:           "tghunt",
@@ -35,6 +41,16 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 			DisableDefaultCmd: true,
 		},
 		RunE: func(*cobra.Command, []string) error { return errUsage },
+		// -v e --session só têm valor depois do parse, por isso entram aqui e não na montagem.
+		PersistentPreRunE: func(command *cobra.Command, _ []string) error {
+			logger.SetVerbose(verbose)
+			path := ""
+			if flag := command.Flags().Lookup("session"); flag != nil {
+				path = flag.Value.String()
+			}
+			client.Configure(coretelegram.Options{Path: path})
+			return nil
+		},
 	}
 	root.SetHelpFunc(func(*cobra.Command, []string) { help = true })
 	root.SetHelpCommand(&cobra.Command{
@@ -44,9 +60,11 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 	})
 	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errUsage })
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "mostra o log")
-	root.AddCommand(newAuth(stdout, &session, setup))
-	root.AddCommand(newScan(stdout, stderr, &session, &verbose, setup))
-	root.AddCommand(newMonitor(stdout, &session, &verbose, setup))
+	root.AddCommand(
+		withUsage(runErrors(authModule.Command())),
+		runErrors(scanModule.Command()),
+		withUsage(runErrors(monitorModule.Command())),
+	)
 
 	if args == nil {
 		args = []string{}
@@ -60,19 +78,5 @@ func Execute(args []string, stdout, stderr io.Writer, setup func(appID int, appH
 		fmt.Fprint(stderr, usageText)
 		return 1
 	}
-	if err == nil {
-		return 0
-	}
-	var field *config.FieldError
-	if errors.As(err, &field) {
-		fmt.Fprintf(stderr, "%s\n", field.Error())
-		return 1
-	}
-	var run *runError
-	if errors.As(err, &run) {
-		fmt.Fprintf(stderr, "%s\n", run.Error())
-		return 1
-	}
-	fmt.Fprint(stderr, usageText)
-	return 1
+	return exitCode(stderr, err)
 }

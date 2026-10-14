@@ -1,11 +1,12 @@
 package scan
 
 import (
+	"context"
 	"testing"
 )
 
-func TestRunEventsNilOptionsEndsWithError(t *testing.T) {
-	events := Run(nil)
+func TestScanEventsNilConfigEndsWithError(t *testing.T) {
+	events := (&Service{}).Scan(context.Background(), Request{})
 	event, ok := <-events
 	if !ok {
 		t.Fatal("event channel closed without a terminal event")

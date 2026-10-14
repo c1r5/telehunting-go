@@ -1,4 +1,4 @@
-package cmd
+package scan
 
 import (
 	"context"
@@ -10,27 +10,40 @@ import (
 	"os/signal"
 	"path/filepath"
 
-	"github.com/gotd/td/telegram"
 	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/database"
-	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/scan"
+	"github.com/nxxhx/telehunting-go/internal/module"
 	"github.com/spf13/cobra"
 )
 
-func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup func(int, string, *telegram.Options)) *cobra.Command {
+// Module monta o comando scan e expõe o Service para o monitor.
+type Module struct {
+	service *Service
+}
+
+// NewModule entra em pânico sem cliente, Service do Telegram, banco ou logger.
+func NewModule(opts module.ModuleOptions) *Module {
+	if err := opts.Require(module.FieldClient, module.FieldTelegram, module.FieldDatabase, module.FieldLogger); err != nil {
+		panic(err)
+	}
+	return &Module{service: newService(opts)}
+}
+
+func (m *Module) Service() *Service { return m.service }
+
+func (m *Module) Command() *cobra.Command {
 	var seeds []string
 	var depth int
 	var output string
 	var rateLimit string
 	var resume bool
+	var session string
 	var command *cobra.Command
 	command = &cobra.Command{
 		Use:           "scan",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(command *cobra.Command, _ []string) error {
 			cfg := &config.Config{}
 			if command.Flags().Changed("rate-limit") {
 				v := rateLimit
@@ -41,7 +54,7 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup
 				cfg.Flag.Continue = &v
 			}
 			if command.Flags().Changed("session") {
-				cfg.Flag.Session = sessionPath
+				cfg.Flag.Session = &session
 			}
 			if command.Flags().Changed("output") {
 				v := output
@@ -59,10 +72,10 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup
 			if err != nil {
 				return err
 			}
-			if err := applyScanWindow(cfg, *verbose); err != nil {
+			if err := m.service.window(cfg); err != nil {
 				return err
 			}
-			lg := log.New(stderr, log.WithVerbose(*verbose))
+			lg := m.service.logger
 			start := fmt.Sprintf("scan | depth: %d | sementes: %d", cfg.Depth, len(cfg.Seeds))
 			if cfg.Output != "" {
 				start += " | output: " + cfg.Output
@@ -70,24 +83,18 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup
 			lg.Info(start)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
-			report, err := collectScan(scan.Run(&scan.Options{
-				Context: ctx,
-				Config:  cfg,
-				Log:     stderr,
-				Verbose: *verbose,
-				Setup:   setup,
-			}))
+			report, err := collect(m.service.Scan(ctx, Request{Config: cfg}))
 			if err != nil {
-				return &runError{err: err}
+				return err
 			}
-			if err := writeReport(stdout, cfg.Output, report); err != nil {
-				return &runError{err: err}
+			if err := writeReport(command.OutOrStdout(), cfg.Output, report); err != nil {
+				return err
 			}
 			if cfg.Output != "" {
 				lg.Info("arquivo gravado: " + cfg.Output)
 			}
 			if report.Valid == 0 {
-				return &runError{err: errors.New("nenhuma semente válida")}
+				return errors.New("nenhuma semente válida")
 			}
 			return nil
 		},
@@ -97,27 +104,12 @@ func newScan(stdout, stderr io.Writer, sessionPath *string, verbose *bool, setup
 	command.Flags().StringVar(&rateLimit, "rate-limit", "", "espera inicial do flood, em segundos")
 	command.Flags().BoolVar(&resume, "continue", false, "retoma o último estado")
 	command.Flags().StringVarP(&output, "output", "o", "", "arquivo JSON do relatório")
-	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
+	command.Flags().StringVar(&session, "session", "", "caminho do bolt")
 	return command
 }
 
-func applyScanWindow(cfg *config.Config, verbose bool) error {
-	db, err := openDB(verbose)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	row, words, err := database.ReadMonitorConfig(db.Gorm())
-	if err != nil {
-		return err
-	}
-	cfg.LookbackSeconds = row.LookbackSeconds
-	cfg.Messages.Keywords = append([]string(nil), words...)
-	return nil
-}
-
-func collectScan(events <-chan scan.Event) (scan.Report, error) {
-	var report scan.Report
+func collect(events <-chan Event) (Report, error) {
+	var report Report
 	var terminalErr error
 	terminal := false
 	for event := range events {
@@ -125,12 +117,12 @@ func collectScan(events <-chan scan.Event) (scan.Report, error) {
 			return report, fmt.Errorf("evento recebido depois do término do scan")
 		}
 		switch event.Kind {
-		case scan.EntryEvent, scan.LinkEvent:
+		case EntryEvent, LinkEvent:
 			continue
-		case scan.DoneEvent:
+		case DoneEvent:
 			report = event.Report
 			terminal = true
-		case scan.ErrorEvent:
+		case ErrorEvent:
 			report = event.Report
 			terminalErr = event.Err
 			if terminalErr == nil {
@@ -147,7 +139,7 @@ func collectScan(events <-chan scan.Event) (scan.Report, error) {
 	return report, terminalErr
 }
 
-func writeReport(stdout io.Writer, output string, report scan.Report) error {
+func writeReport(stdout io.Writer, output string, report Report) error {
 	dst := stdout
 	var file *os.File
 	if output != "" {
