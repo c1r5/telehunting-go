@@ -45,6 +45,9 @@ func TestOpen(t *testing.T) {
 		if err := got.Decode(req.Buf); err != nil {
 			return err
 		}
+		if flood.Load() {
+			return server.SendErr(req, tgerr.New(420, "FLOOD_WAIT_45"))
+		}
 		return server.SendVector(req, &tg.User{ID: 10, AccessHash: 10, Self: true})
 	})
 	cl.Common().HandleFunc(tg.HelpGetConfigRequestTypeID, func(server *tgtest.Server, req *tgtest.Request) error {
@@ -170,14 +173,15 @@ func TestOpen(t *testing.T) {
 
 	var fnCalled bool
 	var elapsed time.Duration
-	err = opened.Run(ctx, func(ctx context.Context, api *tg.Client) error {
+	err = opened.Run(ctx, func(ctx context.Context) error {
 		fnCalled = true
-		if api == nil {
-			t.Fatal("api nil")
+		self, selfErr := opened.Telegram.Self(ctx)
+		if selfErr != nil || self.ID != 10 {
+			t.Fatalf("self = %+v, %v", self, selfErr)
 		}
 		flood.Store(true)
 		start := time.Now()
-		_, callErr := api.HelpGetConfig(ctx)
+		_, callErr := opened.Telegram.Self(ctx)
 		elapsed = time.Since(start)
 		return callErr
 	})

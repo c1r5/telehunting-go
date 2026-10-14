@@ -3,14 +3,12 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 
-	gotd "github.com/gotd/td/telegram"
-	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/log"
@@ -27,7 +25,7 @@ type account struct {
 	Bot       bool   `json:"bot"`
 }
 
-func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *gotd.Options)) *cobra.Command {
+func newStatus(stdout io.Writer, sessionPath *string, setup telegram.Setup) *cobra.Command {
 	var asJSON bool
 	var command *cobra.Command
 	command = &cobra.Command{
@@ -64,49 +62,29 @@ func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *g
 	return command
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *gotd.Options)) error {
-	client := telegram.NewTelegramClient(log.New(nil), setup)
+func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup telegram.Setup) error {
+	logger := log.New(nil)
+	client := telegram.NewTelegramClient(logger, setup)
 	client.Configure(telegram.Options{Path: cfg.Session, Flood: cfg.RateLimit})
-	var user *tg.User
-	err := client.WithClient(ctx, func(ctx context.Context) error {
-		users, err := client.API().UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUserSelf{}})
-		if err != nil {
-			return err
-		}
-		for _, u := range users {
-			if self, ok := u.(*tg.User); ok {
-				user = self
-				return nil
-			}
-		}
-		return fmt.Errorf("conta ausente")
-	})
+	self, err := telegram.NewService(client, logger).Self(ctx)
 	if err != nil {
-		if unauthorized(err) && !cfg.JSON {
+		if errors.Is(err, telegram.ErrUnauthorized) && !cfg.JSON {
 			return writeText(stdout, account{}, false)
 		}
 		return err
 	}
-	username, _ := user.GetUsername()
-	first, _ := user.GetFirstName()
-	last, _ := user.GetLastName()
-	phone, _ := user.GetPhone()
 	a := account{
-		ID:        user.ID,
-		Username:  username,
-		FirstName: first,
-		LastName:  last,
-		Phone:     phone,
-		Bot:       user.Bot,
+		ID:        self.ID,
+		Username:  self.Username,
+		FirstName: self.FirstName,
+		LastName:  self.LastName,
+		Phone:     self.Phone,
+		Bot:       self.Bot,
 	}
 	if cfg.JSON {
 		return writeAccount(stdout, a)
 	}
 	return writeText(stdout, a, true)
-}
-
-func unauthorized(err error) bool {
-	return strings.Contains(err.Error(), "sessão não autorizada")
 }
 
 func writeText(w io.Writer, a account, active bool) error {

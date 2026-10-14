@@ -55,7 +55,6 @@ type TelegramClient struct {
 
 	mu   sync.Mutex
 	opts Options
-	api  *tg.Client // não nil enquanto WithClient está ativo
 }
 
 type activeKey struct{}
@@ -125,23 +124,8 @@ func (c *TelegramClient) withAPI(ctx context.Context, fn func(context.Context, *
 			return ErrUnauthorized
 		}
 		api := client.API()
-		c.setAPI(api)
-		defer c.setAPI(nil)
 		return fn(context.WithValue(ctx, activeKey{}, active{client: c, api: api}), api)
 	})
-}
-
-// API devolve o cliente cru da sessão aberta, ou nil fora de WithClient.
-func (c *TelegramClient) API() *tg.Client {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.api
-}
-
-func (c *TelegramClient) setAPI(api *tg.Client) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.api = api
 }
 
 func (c *TelegramClient) openSession(ctx context.Context, opts Options) (*boltSession, int, string, error) {

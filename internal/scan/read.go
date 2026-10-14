@@ -2,14 +2,14 @@ package scan
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/app"
 )
 
@@ -18,23 +18,24 @@ const messageGap = 100 * time.Millisecond
 // BeforeHistory runs before messages.getHistory. The network test blocks one chat here.
 var BeforeHistory func(channelID int64)
 
+var errHistoryDone = errors.New("histórico encerrado")
+
 var _ contracts.History = telegramHistory{}
 
 type telegramHistory struct {
 	app    *app.Core
-	api    *tg.Client
-	peer   tg.InputPeerClass
+	chat   telegram.ChatInfo
 	since  int64
 	scanID string
 	entry  model.RawMessage
 }
 
-func readHistory(ctx context.Context, app *app.Core, api *tg.Client, peer tg.InputPeerClass, display string, since int64, entry model.RawMessage, start cursor, onPage func(cursor)) (int, []SourceText, bool) {
+func readHistory(ctx context.Context, app *app.Core, chat telegram.ChatInfo, display string, since int64, entry model.RawMessage, start cursor, onPage func(cursor)) (int, []SourceText, bool) {
 	var keywords []string
 	if app != nil {
 		keywords = app.Config.Messages.Keywords
 	}
-	h := telegramHistory{app: app, api: api, peer: peer, since: since, scanID: entry.ScanID, entry: entry}
+	h := telegramHistory{app: app, chat: chat, since: since, scanID: entry.ScanID, entry: entry}
 	_, texts, n, done := h.pull(ctx, display, keywords, start, onPage)
 	return n, texts, done
 }
@@ -46,11 +47,11 @@ func (h telegramHistory) Read(ctx context.Context, source string, since int64, k
 }
 
 func (h telegramHistory) pull(ctx context.Context, source string, keywords []string, start cursor, onPage func(cursor)) ([]model.Message, []SourceText, int, bool) {
-	if h.peer == nil || h.app == nil {
+	if h.chat.ID == 0 || h.app == nil {
 		return nil, nil, 0, true
 	}
 	if BeforeHistory != nil {
-		BeforeHistory(historyChannel(h.peer))
+		BeforeHistory(h.chat.ID)
 	}
 	texts := append([]SourceText(nil), start.Texts...)
 	n := start.Accepted
@@ -65,51 +66,43 @@ func (h telegramHistory) pull(ctx context.Context, source string, keywords []str
 		h.app.Log.Info(fmt.Sprintf("histórico | desde: %d", h.since))
 	}
 
-	for {
+	aborted := false
+	err := h.app.Telegram.History(ctx, h.chat, telegram.Cursor{OffsetID: offsetID}, func(page telegram.HistoryPage) error {
 		if ctx.Err() != nil {
-			return raws, texts, n, false
+			aborted = true
+			return errHistoryDone
 		}
 		pageN := n
 		pageTexts := append([]SourceText(nil), texts...)
 		pageRaws := append([]model.Message(nil), raws...)
-		pageOffset := offsetID
-		res, err := h.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-			Peer:     h.peer,
-			OffsetID: offsetID,
-			Limit:    100,
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return pageRaws, pageTexts, pageN, false
-			}
-			return pageRaws, pageTexts, pageN, true
+		abort := func() error {
+			h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", page.Offset, len(page.Messages), n))
+			n, texts, raws = pageN, pageTexts, pageRaws
+			aborted = true
+			return errHistoryDone
 		}
-		msgs := historyClasses(res)
-		if len(msgs) == 0 {
-			h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, 0, n))
-			return raws, texts, n, true
+		if len(page.Messages) == 0 {
+			h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", page.Offset, 0, n))
+			return nil
 		}
 		stop := false
-		for i, item := range msgs {
-			if i > 0 || offsetID != 0 {
+		for i, item := range page.Messages {
+			if i > 0 || page.Offset != 0 {
 				if err := pause(ctx, messageGap); err != nil {
-					h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), n))
-					return pageRaws, pageTexts, pageN, false
+					return abort()
 				}
 			}
-			id, date, hasDate, text, _, _, _ := messageParts(item)
-			if hasDate && int64(date) < h.since {
+			if item.HasDate && int64(item.Date) < h.since {
 				stop = true
 				break
 			}
 			if err := h.store(item); err != nil {
-				h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), n))
-				return pageRaws, pageTexts, pageN, false
+				return abort()
 			}
-			if _, ok := item.(*tg.Message); ok {
+			if item.Constructor == "message" {
 				raw := model.Message{
-					Meta: model.MessageMeta{ID: id, Source: source},
-					Text: text,
+					Meta: model.MessageMeta{ID: item.ID, Source: source},
+					Text: item.Text,
 				}
 				if model.Accept(raw, keywords) {
 					n++
@@ -118,140 +111,67 @@ func (h telegramHistory) pull(ctx context.Context, source string, keywords []str
 				}
 			}
 		}
-		h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", pageOffset, len(msgs), n))
-		oldest, _, _, _, _, _, _ := messageParts(msgs[len(msgs)-1])
-		finished := stop || oldest == 0 || oldest == offsetID || len(msgs) < 100
+		h.app.Log.Info(fmt.Sprintf("página offset: %d | brutas: %d | aceitas: %d", page.Offset, len(page.Messages), n))
+		finished := stop || page.Last
 		if !finished {
-			offsetID = oldest
+			offsetID = page.Next.OffsetID
 		}
 		if onPage != nil {
 			onPage(cursor{OffsetID: offsetID, Accepted: n, Texts: append([]SourceText(nil), texts...)})
 		}
 		if finished {
-			break
+			return errHistoryDone
 		}
+		return nil
+	})
+	if aborted || (err != nil && !errors.Is(err, errHistoryDone) && ctx.Err() != nil) {
+		return raws, texts, n, false
 	}
 	return raws, texts, n, true
 }
 
-func (h telegramHistory) store(item tg.MessageClass) error {
+func (h telegramHistory) store(item telegram.Message) error {
 	if h.app.DB == nil {
 		return fmt.Errorf("banco ausente")
 	}
-	id, date, hasDate, text, media, peer, constructor := messageParts(item)
-	if constructor == "" {
+	if item.Constructor == "" {
 		return nil
 	}
-	peerType, peerID := peerParts(peer)
-	raw, err := json.Marshal(item)
-	if err != nil || len(raw) == 0 {
-		raw = []byte(`{}`)
-	}
 	var when *int64
-	if hasDate {
-		v := int64(date)
+	if item.HasDate {
+		v := int64(item.Date)
 		when = &v
 	}
 	var body *string
-	if text != "" {
+	if item.Text != "" {
+		text := item.Text
 		body = &text
 	}
 	var mediaName *string
-	if name := typeName(media); name != "" {
+	if item.MediaConstructor != "" {
+		name := item.MediaConstructor
 		mediaName = &name
 	}
 	row := h.entry
 	row.ID = 0
-	row.PeerType = peerType
-	row.PeerID = peerID
-	row.MessageID = int32(id)
-	row.Constructor = constructor
+	row.PeerType = item.PeerType
+	row.PeerID = item.PeerID
+	row.MessageID = int32(item.ID)
+	row.Constructor = item.Constructor
 	row.Date = when
 	row.Text = body
 	row.MediaConstructor = mediaName
-	row.HasAttachment = hasAttachment(media)
-	row.Raw = model.JSON(raw)
+	row.HasAttachment = item.HasAttachment
+	row.Raw = model.JSON(item.Raw)
 	row.ScannedAt = time.Now().Unix()
-	err = h.app.DB.Gorm().Create(&row).Error
+	err := h.app.DB.Gorm().Create(&row).Error
 	if err != nil && strings.Contains(err.Error(), "uidx_raw_message") {
 		return nil
 	}
 	return err
 }
 
-func historyChannel(peer tg.InputPeerClass) int64 {
-	switch p := peer.(type) {
-	case *tg.InputPeerChannel:
-		return p.ChannelID
-	case *tg.InputPeerChat:
-		return p.ChatID
-	case *tg.InputPeerUser:
-		return p.UserID
-	default:
-		return 0
-	}
-}
-
-func historyClasses(res tg.MessagesMessagesClass) []tg.MessageClass {
-	switch m := res.(type) {
-	case *tg.MessagesMessages:
-		return m.Messages
-	case *tg.MessagesMessagesSlice:
-		return m.Messages
-	case *tg.MessagesChannelMessages:
-		return m.Messages
-	default:
-		return nil
-	}
-}
-
-func messageParts(item tg.MessageClass) (id, date int, hasDate bool, text string, media tg.MessageMediaClass, peer tg.PeerClass, constructor string) {
-	switch m := item.(type) {
-	case *tg.Message:
-		return m.ID, m.Date, true, m.Message, m.Media, m.PeerID, "message"
-	case *tg.MessageService:
-		return m.ID, m.Date, true, "", nil, m.PeerID, "messageService"
-	case *tg.MessageEmpty:
-		peer, _ := m.GetPeerID()
-		return m.ID, 0, false, "", nil, peer, "messageEmpty"
-	default:
-		return 0, 0, false, "", nil, nil, ""
-	}
-}
-
-func peerParts(peer tg.PeerClass) (string, int64) {
-	switch p := peer.(type) {
-	case *tg.PeerUser:
-		return "user", p.UserID
-	case *tg.PeerChat:
-		return "chat", p.ChatID
-	case *tg.PeerChannel:
-		return "channel", p.ChannelID
-	default:
-		return "", 0
-	}
-}
-
-type typeNamer interface{ TypeName() string }
-
-func typeName(v any) string {
-	n, ok := v.(typeNamer)
-	if !ok || n == nil {
-		return ""
-	}
-	return n.TypeName()
-}
-
-func hasAttachment(media tg.MessageMediaClass) bool {
-	switch media.(type) {
-	case nil, *tg.MessageMediaEmpty, *tg.MessageMediaWebPage:
-		return false
-	default:
-		return true
-	}
-}
-
-func fillDescriptions(ctx context.Context, app *app.Core, api *tg.Client, links []Link) {
+func fillDescriptions(ctx context.Context, app *app.Core, links []Link) {
 	for i := range links {
 		if ctx.Err() != nil {
 			return
@@ -259,31 +179,17 @@ func fillDescriptions(ctx context.Context, app *app.Core, api *tg.Client, links 
 		if links[i].Kind != KindUsername {
 			continue
 		}
-		links[i].Description = describe(ctx, app, api, links[i].Normalized)
+		links[i].Description = describe(ctx, app, links[i].Normalized)
 	}
 }
 
-func describe(ctx context.Context, app *app.Core, api *tg.Client, username string) string {
-	res, err := api.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: username})
+func describe(ctx context.Context, app *app.Core, username string) string {
+	chat, err := app.Telegram.ResolveLink(ctx, telegram.Link{Username: username})
 	if err != nil {
 		return ""
 	}
-	switch p := res.Peer.(type) {
-	case *tg.PeerChannel:
-		ch := channelByID(res.Chats, p.ChannelID)
-		if ch == nil {
-			return ""
-		}
-		ent := entityChannel(ch)
-		return about(ctx, app, api, ent, peerChannel(ch))
-	case *tg.PeerChat:
-		ch := chatByID(res.Chats, p.ChatID)
-		if ch == nil {
-			return ""
-		}
-		ent := entityChat(ch)
-		return about(ctx, app, api, ent, &tg.InputPeerChat{ChatID: ch.ID})
-	default:
+	if chat.Type != telegram.PeerChannel && chat.Type != telegram.PeerChat {
 		return ""
 	}
+	return app.Telegram.About(ctx, chat)
 }

@@ -107,7 +107,7 @@ func TestWithClient(t *testing.T) {
 	client.Configure(Options{Path: path})
 	err = client.WithClient(ctx, func(ctx context.Context) error {
 		fnCalled = true
-		api := client.API()
+		api := activeAPI(ctx)
 		if api == nil {
 			t.Fatal("api nil")
 		}
@@ -154,9 +154,6 @@ func TestWithClient(t *testing.T) {
 	if elapsed < maxFlood || elapsed >= 40*time.Second {
 		t.Fatalf("elapsed = %s, want %s", elapsed, maxFlood)
 	}
-	if client.API() != nil {
-		t.Fatal("api depois de WithClient")
-	}
 	after, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -180,14 +177,14 @@ func TestWithClient(t *testing.T) {
 	client.Configure(Options{})
 	err = client.WithClient(ctx, func(ctx context.Context) error {
 		defaultCalled = true
-		outer := client.API()
+		outer := activeAPI(ctx)
 		start := time.Now()
 		nestedErr := client.WithClient(ctx, func(ctx context.Context) error {
 			nestedCalled = true
-			if client.API() != outer {
+			if activeAPI(ctx) != outer {
 				t.Fatal("api aninhada difere da externa")
 			}
-			_, err := client.API().HelpGetConfig(ctx)
+			_, err := outer.HelpGetConfig(ctx)
 			return err
 		})
 		nestedElapsed = time.Since(start)
@@ -202,6 +199,11 @@ func TestWithClient(t *testing.T) {
 	if nestedElapsed >= time.Second {
 		t.Fatalf("aninhado = %s, esperou o lock do bolt", nestedElapsed)
 	}
+}
+
+func activeAPI(ctx context.Context) *tg.Client {
+	cur, _ := ctx.Value(activeKey{}).(active)
+	return cur.api
 }
 
 func sessionKeyID(t *testing.T, raw []byte) string {

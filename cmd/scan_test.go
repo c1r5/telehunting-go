@@ -23,6 +23,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"go.uber.org/zap"
 )
@@ -46,7 +47,7 @@ func TestScan(t *testing.T) {
 	var maxFlight atomic.Int32
 	secondJoin := make(chan struct{})
 	var onceSecond sync.Once
-	scan.JoinObserver = func() func() {
+	coretelegram.JoinObserver = func() func() {
 		n := flight.Add(1)
 		for {
 			old := maxFlight.Load()
@@ -63,7 +64,7 @@ func TestScan(t *testing.T) {
 		}
 		return func() { flight.Add(-1) }
 	}
-	t.Cleanup(func() { scan.JoinObserver = nil })
+	t.Cleanup(func() { coretelegram.JoinObserver = nil })
 	var blockB atomic.Bool
 	var once sync.Once
 	bStarted := make(chan struct{})
