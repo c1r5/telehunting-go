@@ -1,4 +1,4 @@
-package cmd
+package auth
 
 import (
 	"context"
@@ -9,9 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -25,63 +23,33 @@ type account struct {
 	Bot       bool   `json:"bot"`
 }
 
-func newStatus(stdout io.Writer, sessionPath *string, setup telegram.Setup) *cobra.Command {
+// newStatus lê a conta da sessão. --session chega ao cliente pelo PersistentPreRunE da raiz.
+func newStatus(svc *service) *cobra.Command {
+	var session string
 	var asJSON bool
-	var command *cobra.Command
-	command = &cobra.Command{
+	command := &cobra.Command{
 		Use:           "status",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			cfg := &config.Config{}
-			if command.Flags().Changed("session") {
-				cfg.Flag.Session = sessionPath
-			}
-			if command.Flags().Changed("json") {
-				v := asJSON
-				cfg.Flag.JSON = &v
-			}
-			cfg, err := config.FromFlags(cfg)
-			if err != nil {
-				return err
-			}
-			cfg, err = config.NewConfig(cfg)
-			if err != nil {
-				return err
-			}
-			err = runStatus(context.Background(), stdout, cfg, setup)
-			if err != nil {
-				return &runError{err: err}
-			}
-			return nil
+		RunE: func(command *cobra.Command, _ []string) error {
+			return runStatus(context.Background(), command.OutOrStdout(), svc, asJSON)
 		},
 	}
-	command.Flags().StringVar(sessionPath, "session", "", "caminho do bolt")
+	command.Flags().StringVar(&session, "session", "", "caminho do bolt")
 	command.Flags().BoolVar(&asJSON, "json", false, "imprime a conta em JSON")
 	return command
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup telegram.Setup) error {
-	logger := log.New(nil)
-	client := telegram.NewTelegramClient(logger, setup)
-	client.Configure(telegram.Options{Path: cfg.Session, Flood: cfg.RateLimit})
-	self, err := telegram.NewService(client, logger).Self(ctx)
+func runStatus(ctx context.Context, stdout io.Writer, svc *service, asJSON bool) error {
+	a, err := svc.account(ctx)
 	if err != nil {
-		if errors.Is(err, telegram.ErrUnauthorized) && !cfg.JSON {
+		if errors.Is(err, telegram.ErrUnauthorized) && !asJSON {
 			return writeText(stdout, account{}, false)
 		}
 		return err
 	}
-	a := account{
-		ID:        self.ID,
-		Username:  self.Username,
-		FirstName: self.FirstName,
-		LastName:  self.LastName,
-		Phone:     self.Phone,
-		Bot:       self.Bot,
-	}
-	if cfg.JSON {
+	if asJSON {
 		return writeAccount(stdout, a)
 	}
 	return writeText(stdout, a, true)
