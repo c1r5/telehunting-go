@@ -3,15 +3,17 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/gotd/td/telegram"
+	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/core/session"
+	"github.com/nxxhx/telehunting-go/core/telegram"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -25,7 +27,7 @@ type account struct {
 	Bot       bool   `json:"bot"`
 }
 
-func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *telegram.Options)) *cobra.Command {
+func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *gotd.Options)) *cobra.Command {
 	var asJSON bool
 	var command *cobra.Command
 	command = &cobra.Command{
@@ -62,19 +64,22 @@ func newStatus(stdout io.Writer, sessionPath *string, setup func(int, string, *t
 	return command
 }
 
-func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *telegram.Options)) error {
+func runStatus(ctx context.Context, stdout io.Writer, cfg *config.Config, setup func(int, string, *gotd.Options)) error {
+	client := telegram.NewTelegramClient(log.New(nil), setup)
+	client.Configure(telegram.Options{Path: cfg.Session, Flood: cfg.RateLimit})
 	var user *tg.User
-	err := session.Run(ctx, session.Options{
-		Path:  cfg.Session,
-		Flood: cfg.RateLimit,
-		Setup: setup,
-	}, func(ctx context.Context, client session.Client) error {
-		u, err := client.Self(ctx)
+	err := client.WithClient(ctx, func(ctx context.Context) error {
+		users, err := client.API().UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUserSelf{}})
 		if err != nil {
 			return err
 		}
-		user = u
-		return nil
+		for _, u := range users {
+			if self, ok := u.(*tg.User); ok {
+				user = self
+				return nil
+			}
+		}
+		return fmt.Errorf("conta ausente")
 	})
 	if err != nil {
 		if unauthorized(err) && !cfg.JSON {

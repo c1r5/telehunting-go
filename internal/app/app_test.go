@@ -19,7 +19,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
-	coresession "github.com/nxxhx/telehunting-go/core/session"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/app"
 	"go.etcd.io/bbolt"
 	"go.uber.org/zap"
@@ -107,16 +107,14 @@ func TestOpen(t *testing.T) {
 	opened, err := app.Open(app.Options{
 		Log:     &buf,
 		Verbose: true,
-		Session: coresession.Options{
-			Path: boltPath,
-			Setup: func(id int, hash string, opts *telegram.Options) {
-				seenID = id
-				seenHash = hash
-				opts.PublicKeys = cl.Keys()
-				opts.Resolver = cl.Resolver()
-				opts.DCList = cl.List()
-				opts.Logger = zap.NewNop()
-			},
+		Session: coretelegram.Options{Path: boltPath},
+		Setup: func(id int, hash string, opts *telegram.Options) {
+			seenID = id
+			seenHash = hash
+			opts.PublicKeys = cl.Keys()
+			opts.Resolver = cl.Resolver()
+			opts.DCList = cl.List()
+			opts.Logger = zap.NewNop()
 		},
 	})
 	if err != nil {
@@ -172,14 +170,14 @@ func TestOpen(t *testing.T) {
 
 	var fnCalled bool
 	var elapsed time.Duration
-	err = opened.Run(ctx, func(ctx context.Context, client coresession.Client) error {
+	err = opened.Run(ctx, func(ctx context.Context, api *tg.Client) error {
 		fnCalled = true
-		if client == nil {
-			t.Fatal("client nil")
+		if api == nil {
+			t.Fatal("api nil")
 		}
 		flood.Store(true)
 		start := time.Now()
-		_, callErr := client.API().HelpGetConfig(ctx)
+		_, callErr := api.HelpGetConfig(ctx)
 		elapsed = time.Since(start)
 		return callErr
 	})

@@ -19,7 +19,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/model"
-	"github.com/nxxhx/telehunting-go/core/session"
+	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/app"
 	"github.com/nxxhx/telehunting-go/internal/log"
 )
@@ -165,11 +165,11 @@ func run(ctx context.Context, cfg *config.Config, log io.Writer, verbose bool, s
 	opened, err := app.Open(app.Options{
 		Log:     log,
 		Verbose: verbose,
-		Session: session.Options{
+		Session: coretelegram.Options{
 			Path:  cfg.Session,
 			Flood: flood,
-			Setup: setup,
 		},
+		Setup: setup,
 	})
 	if err != nil {
 		return Report{}, err
@@ -284,8 +284,7 @@ func emitReport(emit func(Event), report Report) {
 func runScan(ctx context.Context, app *app.Core, items []parsed, seen map[string]struct{}, depth int, st *stateStore, emit func(Event)) (Report, error) {
 	report := Report{Depth: depth, Entries: []Entry{}, Links: []Link{}, Valid: st.cp.Valid}
 	var finalizeErr error
-	err := app.Run(ctx, func(ctx context.Context, client session.Client) error {
-		api := client.API()
+	err := app.Run(ctx, func(ctx context.Context, api *tg.Client) error {
 		defer func() {
 			entries, texts, reading := st.snapshot()
 			report.Entries = entries

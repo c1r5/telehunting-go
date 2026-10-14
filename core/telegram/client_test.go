@@ -1,9 +1,10 @@
-package session
+package telegram
 
 import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -11,16 +12,17 @@ import (
 	"time"
 
 	"github.com/gotd/td/session"
-	"github.com/gotd/td/telegram"
+	gotd "github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
+	"github.com/nxxhx/telehunting-go/internal/log"
 	"go.etcd.io/bbolt"
 	"go.uber.org/zap"
 )
 
-func TestRun(t *testing.T) {
+func TestWithClient(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -60,7 +62,7 @@ func TestRun(t *testing.T) {
 	}
 
 	mem := &session.StorageMemory{}
-	harness := telegram.NewClient(1, "hash", telegram.Options{
+	harness := gotd.NewClient(1, "hash", gotd.Options{
 		PublicKeys:     c.Keys(),
 		Resolver:       c.Resolver(),
 		DCList:         c.List(),
@@ -94,24 +96,24 @@ func TestRun(t *testing.T) {
 	var elapsed time.Duration
 	var fnCalled bool
 
-	err = Run(ctx, Options{
-		Path: path,
-		Setup: func(id int, hash string, opts *telegram.Options) {
-			seenID = id
-			seenHash = hash
-			opts.PublicKeys = c.Keys()
-			opts.Resolver = c.Resolver()
-			opts.DCList = c.List()
-			opts.Logger = zap.NewNop()
-		},
-	}, func(ctx context.Context, client Client) error {
+	client := NewTelegramClient(log.New(io.Discard), func(id int, hash string, opts *gotd.Options) {
+		seenID = id
+		seenHash = hash
+		opts.PublicKeys = c.Keys()
+		opts.Resolver = c.Resolver()
+		opts.DCList = c.List()
+		opts.Logger = zap.NewNop()
+	})
+	client.Configure(Options{Path: path})
+	err = client.WithClient(ctx, func(ctx context.Context) error {
 		fnCalled = true
-		if client == nil {
-			t.Fatal("client nil")
+		api := client.API()
+		if api == nil {
+			t.Fatal("api nil")
 		}
 		flood.Store(true)
 		start := time.Now()
-		_, callErr := client.API().HelpGetConfig(ctx)
+		_, callErr := api.HelpGetConfig(ctx)
 		elapsed = time.Since(start)
 		return callErr
 	})
@@ -149,8 +151,11 @@ func TestRun(t *testing.T) {
 	if wait != 45*time.Second {
 		t.Fatalf("flood = %s, want 45s", wait)
 	}
-	if elapsed < Max || elapsed >= 40*time.Second {
-		t.Fatalf("elapsed = %s, want %s", elapsed, Max)
+	if elapsed < maxFlood || elapsed >= 40*time.Second {
+		t.Fatalf("elapsed = %s, want %s", elapsed, maxFlood)
+	}
+	if client.API() != nil {
+		t.Fatal("api depois de WithClient")
 	}
 	after, err := os.Stat(path)
 	if err != nil {
@@ -170,19 +175,32 @@ func TestRun(t *testing.T) {
 	}
 	writeSession(t, defaultPath, raw)
 	defaultCalled := false
-	err = Run(ctx, Options{
-		Setup: func(_ int, _ string, opts *telegram.Options) {
-			opts.PublicKeys = c.Keys()
-			opts.Resolver = c.Resolver()
-			opts.DCList = c.List()
-			opts.Logger = zap.NewNop()
-		},
-	}, func(context.Context, Client) error {
+	nestedCalled := false
+	var nestedElapsed time.Duration
+	client.Configure(Options{})
+	err = client.WithClient(ctx, func(ctx context.Context) error {
 		defaultCalled = true
-		return nil
+		outer := client.API()
+		start := time.Now()
+		nestedErr := client.WithClient(ctx, func(ctx context.Context) error {
+			nestedCalled = true
+			if client.API() != outer {
+				t.Fatal("api aninhada difere da externa")
+			}
+			_, err := client.API().HelpGetConfig(ctx)
+			return err
+		})
+		nestedElapsed = time.Since(start)
+		return nestedErr
 	})
 	if err != nil || !defaultCalled {
 		t.Fatalf("default: %v chamado %v", err, defaultCalled)
+	}
+	if !nestedCalled {
+		t.Fatal("fn aninhado não rodou")
+	}
+	if nestedElapsed >= time.Second {
+		t.Fatalf("aninhado = %s, esperou o lock do bolt", nestedElapsed)
 	}
 }
 
