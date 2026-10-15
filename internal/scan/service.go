@@ -4,8 +4,8 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
+	"github.com/nxxhx/telehunting-go/pkgs/module"
 )
 
 // Service roda o scan sobre o cliente, o Service do Telegram e o banco do módulo.

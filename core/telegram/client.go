@@ -15,7 +15,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/iyear/tdl/core/middlewares/recovery"
 	"github.com/iyear/tdl/core/middlewares/retry"
-	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
 	"go.etcd.io/bbolt"
 )
 

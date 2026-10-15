@@ -3,9 +3,9 @@ package monitor
 import (
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/module"
 	"github.com/nxxhx/telehunting-go/internal/scan"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
+	"github.com/nxxhx/telehunting-go/pkgs/module"
 )
 
 type Service struct {

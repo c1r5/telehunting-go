@@ -5,7 +5,7 @@ import (
 
 	"github.com/nxxhx/telehunting-go/core/database"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
 )
 
 // ModuleOptions reúne as dependências que todo módulo pode receber.
