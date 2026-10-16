@@ -8,10 +8,10 @@ import (
 	"github.com/nxxhx/telehunting-go/core/database"
 	coretelegram "github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/auth"
-	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/module"
 	"github.com/nxxhx/telehunting-go/internal/monitor"
 	"github.com/nxxhx/telehunting-go/internal/scan"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
+	"github.com/nxxhx/telehunting-go/pkgs/module"
 	"github.com/spf13/cobra"
 )
 

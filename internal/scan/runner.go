@@ -5,7 +5,7 @@ import (
 
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
 	"gorm.io/gorm"
 )
 

@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/nxxhx/telehunting-go/core/config"
-	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/pkgs/module"
 	"github.com/spf13/cobra"
 )
 

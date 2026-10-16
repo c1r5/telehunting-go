@@ -13,7 +13,7 @@ import (
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
 )
 
 const poolSize = 4

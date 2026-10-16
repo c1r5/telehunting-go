@@ -17,7 +17,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/gotd/td/tgtest"
 	"github.com/gotd/td/tgtest/cluster"
-	"github.com/nxxhx/telehunting-go/internal/log"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
 	"go.etcd.io/bbolt"
 	"go.uber.org/zap"
 )

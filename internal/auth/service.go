@@ -4,8 +4,8 @@ import (
 	"context"
 
 	"github.com/nxxhx/telehunting-go/core/telegram"
-	"github.com/nxxhx/telehunting-go/internal/log"
-	"github.com/nxxhx/telehunting-go/internal/module"
+	"github.com/nxxhx/telehunting-go/pkgs/log"
+	"github.com/nxxhx/telehunting-go/pkgs/module"
 )
 
 type service struct {
