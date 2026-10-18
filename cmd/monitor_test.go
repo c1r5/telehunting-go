@@ -79,12 +79,52 @@ func TestMonitorStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runMonitor(t, "status")
-	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\n"
+	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 0\ninvalid: 0\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
 	db, err := database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	for _, row := range []model.MonitorTarget{
+		{Input: "https://t.me/fila", Normalized: "fila", Enabled: true, State: "queued", CreatedAt: now},
+		{Input: "https://t.me/sumiu", Normalized: "sumiu", Enabled: true, State: "queued", CreatedAt: now},
+		{Input: "https://t.me/ruim", Normalized: "ruim", Enabled: true, State: "invalid", CreatedAt: now},
+		{Input: "https://t.me/preso", Normalized: "preso", Enabled: true, State: "processing", CreatedAt: now},
+		{Input: "https://t.me/feito", Normalized: "feito", Enabled: true, State: "done", CreatedAt: now},
+	} {
+		if err := db.Gorm().Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", "sumiu").Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "status")
+	want = "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 2\ninvalid: 1\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("filas: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Updates(map[string]any{"status": "running", "current_batch": int32(4)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "status")
+	want = "status: running\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 4\nerror:\nactive: 1\nqueued: 2\ninvalid: 1\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Fatalf("em rodada: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	db, err = database.Open(cmdDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,6 +40,27 @@ func createTarget(db *gorm.DB, row *model.MonitorTarget) error {
 	return nil
 }
 
+type queueCounts struct {
+	active  int64
+	queued  int64
+	invalid int64
+}
+
+func countQueues(db *gorm.DB, status string) (queueCounts, error) {
+	var counts queueCounts
+	if err := db.Model(&model.MonitorTarget{}).Where("state = ?", "queued").Count(&counts.queued).Error; err != nil {
+		return counts, err
+	}
+	if err := db.Model(&model.MonitorTarget{}).Where("state = ?", "invalid").Count(&counts.invalid).Error; err != nil {
+		return counts, err
+	}
+	if status != "running" {
+		return counts, nil
+	}
+	err := db.Model(&model.MonitorTarget{}).Where("state = ?", "processing").Count(&counts.active).Error
+	return counts, err
+}
+
 func readState(db *gorm.DB) (model.MonitorState, error) {
 	var row model.MonitorState
 	err := db.First(&row, 1).Error
