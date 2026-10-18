@@ -255,11 +255,9 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 	var wg sync.WaitGroup
 	errs := make([]error, int(limit))
 	for i := range int(limit) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			errs[i] = worker()
-		}()
+		})
 	}
 	wg.Wait()
 	return errors.Join(errs...)
