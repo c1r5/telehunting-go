@@ -35,6 +35,9 @@ func ReadMonitorConfig(db *gorm.DB) (model.MonitorConfig, []string, error) {
 	if row.LookbackSeconds < 1 {
 		return row, nil, &config.FieldError{Field: "lookback_seconds"}
 	}
+	if row.Workers < 1 {
+		return row, nil, &config.FieldError{Field: "workers"}
+	}
 	var words []string
 	if err := json.Unmarshal(row.Keywords, &words); err != nil || words == nil {
 		return row, nil, &config.FieldError{Field: "keywords"}

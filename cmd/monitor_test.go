@@ -49,7 +49,11 @@ func TestMonitorAdd(t *testing.T) {
 	if err := db.Gorm().Where("normalized = ?", "exemplo").First(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.Input != "https://t.me/exemplo" || !row.Enabled || row.Keywords != nil || row.LookbackSeconds != nil || row.CreatedAt <= 0 {
+	if row.Input != "https://t.me/exemplo" || !row.Enabled || row.Keywords != nil || row.LookbackSeconds != nil || row.CreatedAt <= 0 ||
+		row.State != "queued" || row.Presence != "" || row.Title != "" || row.Description != "" || row.Link != "" ||
+		row.PeerID != nil || row.Visibility != "" || row.MessagesRead != 0 || row.LinksFound != 0 || row.Messages24h != 0 ||
+		row.LastMessageAt != nil || row.LastError != "" || row.CheckedAt != nil || row.ScrapedAt != nil ||
+		row.SeedTargetID != row.ID || row.FromTargetID != nil {
 		t.Fatalf("alvo %#v", row)
 	}
 
@@ -117,8 +121,21 @@ func TestMonitorRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Update("workers", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt")
+	if code != 1 || stdout != "" || stderr != "workers\n" {
+		t.Fatalf("workers: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
 	lookback := int64(120)
 	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Updates(map[string]any{
+		"workers":           int32(4),
 		"batch_size":        int32(1),
 		"delay_min_seconds": int32(7),
 		"delay_max_seconds": int32(9),
@@ -329,6 +346,7 @@ func prepareCmdDB(t *testing.T) {
 		DelayMaxSeconds: 60,
 		LookbackSeconds: 3600,
 		Keywords:        model.JSON(`[]`),
+		Workers:         4,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

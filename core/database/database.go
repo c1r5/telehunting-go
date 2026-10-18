@@ -162,5 +162,33 @@ func registry() *gormigrate.Registry {
 			return db.Migrator().DropTable(&model.MonitorTarget{}, &model.MonitorState{}, &model.MonitorConfig{})
 		},
 	})
+	reg.Register(gormigrate.Migration{
+		Version:     4,
+		Description: "acrescenta workers e as colunas do alvo",
+		Up: func(db *gorm.DB) error {
+			if err := db.AutoMigrate(&model.MonitorConfig{}, &model.MonitorTarget{}); err != nil {
+				return err
+			}
+			if err := db.Exec(`UPDATE monitor_config SET workers = 4 WHERE id = 1`).Error; err != nil {
+				return err
+			}
+			return db.Exec(`UPDATE monitor_targets SET state = 'queued', seed_target_id = id WHERE seed_target_id = 0`).Error
+		},
+		Down: func(db *gorm.DB) error {
+			if err := db.Migrator().DropColumn(&model.MonitorConfig{}, "Workers"); err != nil {
+				return err
+			}
+			for _, column := range []string{
+				"State", "Presence", "Title", "Description", "Link", "PeerID", "Visibility",
+				"MessagesRead", "LinksFound", "Messages24h", "LastMessageAt", "LastError",
+				"CheckedAt", "ScrapedAt", "SeedTargetID", "FromTargetID",
+			} {
+				if err := db.Migrator().DropColumn(&model.MonitorTarget{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	return reg
 }

@@ -5,14 +5,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -24,6 +28,7 @@ const (
 
 func TestOpen(t *testing.T) {
 	recreate(t)
+	seedLegacyTarget(t)
 	sqlLog, stopLog := captureStderr(t)
 	defer func() {
 		stopLog()
@@ -96,18 +101,34 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 3 ||
+	if len(applied) != 4 ||
 		applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
 		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 ||
-		applied[2].Version != 3 || applied[2].Description != "cria monitor_config, monitor_state e monitor_targets" || applied[2].AppliedAt <= 0 {
+		applied[2].Version != 3 || applied[2].Description != "cria monitor_config, monitor_state e monitor_targets" || applied[2].AppliedAt <= 0 ||
+		applied[3].Version != 4 || applied[3].Description != "acrescenta workers e as colunas do alvo" || applied[3].AppliedAt <= 0 {
 		t.Fatalf("migrations %#v", applied)
 	}
 	var cfg model.MonitorConfig
 	if err := db.Gorm().First(&cfg, 1).Error; err != nil {
 		t.Fatal(err)
 	}
-	if cfg.IntervalSeconds != 3600 || cfg.BatchSize != 4 || cfg.DelayMinSeconds != 30 || cfg.DelayMaxSeconds != 60 || cfg.LookbackSeconds != 3600 || string(canon(cfg.Keywords)) != "[]" {
+	if cfg.IntervalSeconds != 3600 || cfg.BatchSize != 4 || cfg.DelayMinSeconds != 30 || cfg.DelayMaxSeconds != 60 || cfg.LookbackSeconds != 3600 || cfg.Workers != 4 || string(canon(cfg.Keywords)) != "[]" {
 		t.Fatalf("monitor_config %#v", cfg)
+	}
+	read, words, err := ReadMonitorConfig(db.Gorm())
+	if err != nil || read.Workers != 4 || len(words) != 0 {
+		t.Fatalf("leitura workers: %#v %v %v", read, words, err)
+	}
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Update("workers", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ReadMonitorConfig(db.Gorm())
+	var field *config.FieldError
+	if !errors.As(err, &field) || field.Field != "workers" || field.Error() != "workers" {
+		t.Fatalf("workers inválido: %v", err)
+	}
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Update("workers", 4).Error; err != nil {
+		t.Fatal(err)
 	}
 	var state model.MonitorState
 	if err := db.Gorm().First(&state, 1).Error; err != nil {
@@ -120,8 +141,19 @@ func TestOpen(t *testing.T) {
 	if err := db.Gorm().Model(&model.MonitorTarget{}).Count(&targets).Error; err != nil {
 		t.Fatal(err)
 	}
-	if targets != 0 {
+	if targets != 1 {
 		t.Fatalf("monitor_targets: %d", targets)
+	}
+	var legacy model.MonitorTarget
+	if err := db.Gorm().Where("normalized = ?", "antigo").First(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Input != "https://t.me/antigo" || !legacy.Enabled || legacy.CreatedAt != 10 ||
+		legacy.State != "queued" || legacy.Presence != "" || legacy.Title != "" || legacy.Description != "" || legacy.Link != "" ||
+		legacy.PeerID != nil || legacy.Visibility != "" || legacy.MessagesRead != 0 || legacy.LinksFound != 0 || legacy.Messages24h != 0 ||
+		legacy.LastMessageAt != nil || legacy.LastError != "" || legacy.CheckedAt != nil || legacy.ScrapedAt != nil ||
+		legacy.SeedTargetID != legacy.ID || legacy.FromTargetID != nil || legacy.Keywords != nil || legacy.LookbackSeconds != nil {
+		t.Fatalf("alvo antigo %#v", legacy)
 	}
 	var targetIndex int64
 	if err := db.Gorm().Raw(`SELECT COUNT(*) FROM pg_indexes
@@ -164,6 +196,39 @@ func captureStderr(t *testing.T) (*bytes.Buffer, func()) {
 		_ = write.Close()
 		<-done
 		_ = read.Close()
+	}
+}
+
+func seedLegacyTarget(t *testing.T) {
+	t.Helper()
+	gdb, err := gorm.Open(postgres.Open(testDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := gdb.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version integer PRIMARY KEY,
+		description text NOT NULL,
+		applied_at bigint NOT NULL
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range registry().GetMigrations() {
+		if migration.Version > 3 {
+			continue
+		}
+		if err := apply(gdb, migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = gdb.Exec(`INSERT INTO monitor_targets (input, normalized, enabled, created_at) VALUES (?, ?, ?, ?)`,
+		"https://t.me/antigo", "antigo", true, 10).Error
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

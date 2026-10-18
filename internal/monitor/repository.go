@@ -24,7 +24,17 @@ func countTargets(db *gorm.DB, normalized string) (int64, error) {
 }
 
 func createTarget(db *gorm.DB, row *model.MonitorTarget) error {
-	return db.Create(row).Error
+	if row.State == "" {
+		row.State = "queued"
+	}
+	if err := db.Create(row).Error; err != nil {
+		return err
+	}
+	if row.SeedTargetID == 0 {
+		row.SeedTargetID = row.ID
+		return db.Model(row).Update("seed_target_id", row.ID).Error
+	}
+	return nil
 }
 
 func readState(db *gorm.DB) (model.MonitorState, error) {
