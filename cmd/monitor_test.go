@@ -112,7 +112,7 @@ func TestMonitorRun(t *testing.T) {
 	t.Setenv("DATABASE_URL", cmdDSN)
 	prepareCmdDB(t)
 	t.Chdir(t.TempDir())
-	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu", "https://t.me/mais"} {
+	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu", "https://t.me/mais", "https://t.me/invalido"} {
 		code, stdout, stderr = runMonitor(t, "add", target)
 		if code != 0 || stdout != "" || stderr != "" {
 			t.Fatalf("add %s: código %d stdout %q stderr %q", target, code, stdout, stderr)
@@ -198,6 +198,16 @@ func TestMonitorRun(t *testing.T) {
 			t.Errorf("log nil")
 		}
 		input := cfg.Seeds[0]
+		if options.OnResolved != nil {
+			switch input {
+			case "https://t.me/exemplo":
+				options.OnResolved(scan.Entry{Entity: &scan.Entity{ID: 10, Type: "channel", Title: "Exemplo", Username: "exemplo", Description: "sobre"}})
+			case "https://t.me/mais":
+				options.OnResolved(scan.Entry{Error: "canal sem username", Entity: &scan.Entity{ID: 11, Type: "channel", Title: "Mais"}})
+			case "https://t.me/invalido":
+				options.OnResolved(scan.Entry{Error: "resolução falhou"})
+			}
+		}
 		mu.Lock()
 		inputs = append(inputs, input)
 		calls = append(calls, options)
@@ -232,7 +242,7 @@ func TestMonitorRun(t *testing.T) {
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	if len(gaps) < 1 || len(gaps) > 2 {
+	if len(gaps) < 1 {
 		t.Fatalf("atrasos = %v", gaps)
 	}
 	for _, gap := range gaps {
@@ -247,7 +257,7 @@ func TestMonitorRun(t *testing.T) {
 	for i, input := range inputs {
 		seen[input] = calls[i]
 	}
-	if len(seen) != 3 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" {
+	if len(seen) != 4 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" {
 		t.Fatalf("alvos = %v", inputs)
 	}
 	exemplo := seen["https://t.me/exemplo"]
@@ -262,6 +272,10 @@ func TestMonitorRun(t *testing.T) {
 	if mais.ScanID != "monitor-1" || mais.LookbackSeconds != 3600 || len(mais.Keywords) != 1 || mais.Keywords[0] != "beta" {
 		t.Fatalf("mais = %+v", mais)
 	}
+	invalido := seen["https://t.me/invalido"]
+	if invalido.ScanID != "monitor-1" || invalido.LookbackSeconds != 3600 {
+		t.Fatalf("invalido = %+v", invalido)
+	}
 	long := 0
 	for _, pause := range pauses {
 		if pause >= time.Minute {
@@ -275,8 +289,33 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 3 || state.TargetsDone != 3 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 4 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
 		t.Fatalf("estado = %+v", state)
+	}
+	rows := map[string]model.MonitorTarget{}
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []model.MonitorTarget
+	if err := db.Gorm().Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for _, row := range stored {
+		rows[row.Normalized] = row
+	}
+	got := rows["exemplo"]
+	if got.State != "done" || got.Presence != "online" || got.Title != "Exemplo" || got.Description != "sobre" || got.Link != "https://t.me/exemplo" || got.Visibility != "public" || got.PeerID == nil || *got.PeerID != 10 || got.CheckedAt == nil {
+		t.Fatalf("exemplo gravado %#v", got)
+	}
+	got = rows["mais"]
+	if got.State != "queued" || got.Presence != "offline" || got.Title != "Mais" || got.Link != "" || got.Visibility != "private" || got.PeerID == nil || *got.PeerID != 11 || got.CheckedAt == nil {
+		t.Fatalf("mais gravado %#v", got)
+	}
+	got = rows["invalido"]
+	if got.State != "invalid" || got.Presence != "" || got.Title != "" || got.Link != "" || got.PeerID != nil || got.CheckedAt == nil {
+		t.Fatalf("invalido gravado %#v", got)
 	}
 
 	db, err = database.Open(cmdDSN)

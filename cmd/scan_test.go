@@ -510,6 +510,7 @@ func TestScan(t *testing.T) {
 		}
 		for event := range newScanService(setup).Scan(runCtx, scan.Request{Config: ready}) {
 			switch event.Kind {
+			case scan.ResolvedEvent:
 			case scan.EntryEvent:
 				streamEntries = append(streamEntries, event.Entry)
 			case scan.LinkEvent:
@@ -791,6 +792,7 @@ func TestScan(t *testing.T) {
 			t.Fatalf("event after terminal event: %+v", event)
 		}
 		switch event.Kind {
+		case scan.ResolvedEvent:
 		case scan.EntryEvent:
 			if sawLink {
 				t.Fatalf("entry after aggregated links: %+v", event.Entry)

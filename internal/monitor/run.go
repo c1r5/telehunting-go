@@ -41,6 +41,7 @@ type ScanCall struct {
 	ScanID          string
 	LookbackSeconds int64
 	Keywords        []string
+	OnResolved      func(scan.Entry)
 }
 
 type runtime struct {
@@ -176,6 +177,7 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 	var once sync.Once
 	var done int32
 	var poolErr error
+	var tried []uint
 	interrupt := func() error {
 		var err error
 		once.Do(func() {
@@ -228,17 +230,26 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 				}
 			}
 			first = false
-			target, ok, err := claimTarget(db, settings.LookbackSeconds, keywords)
+			mu.Lock()
+			skip := append([]uint(nil), tried...)
+			mu.Unlock()
+			target, ok, err := claimTarget(db, settings.LookbackSeconds, keywords, skip)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return nil
 			}
+			mu.Lock()
+			tried = append(tried, target.row.ID)
+			mu.Unlock()
 			call := ScanCall{
 				ScanID:          fmt.Sprintf("monitor-%d", round),
 				LookbackSeconds: target.lookbackSeconds,
 				Keywords:        append([]string{}, target.keywords...),
+				OnResolved: func(entry scan.Entry) {
+					_ = applyResolution(db, target.row.ID, entry, runtime.now())
+				},
 			}
 			scanErr := runtime.scanTarget(session, target.row.Input, call)
 			if ctx.Err() != nil {
@@ -290,6 +301,10 @@ func visit(ctx context.Context, scanner *scan.Service, cfg *config.Config, call 
 		Log:     logger,
 	}) {
 		switch event.Kind {
+		case scan.ResolvedEvent:
+			if call.OnResolved != nil {
+				call.OnResolved(event.Entry)
+			}
 		case scan.EntryEvent:
 			if event.Entry.Error != "" {
 				targetErr = errors.New(event.Entry.Error)

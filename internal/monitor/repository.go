@@ -3,10 +3,12 @@ package monitor
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/model"
+	"github.com/nxxhx/telehunting-go/internal/scan"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -123,19 +125,30 @@ func queuedTargets(db *gorm.DB) (int64, error) {
 	return count, err
 }
 
-func claimTarget(db *gorm.DB, lookback int64, keywords []string) (targetSettings, bool, error) {
+func claimTarget(db *gorm.DB, lookback int64, keywords []string, skip []uint) (targetSettings, bool, error) {
 	var row model.MonitorTarget
 	err := db.Transaction(func(tx *gorm.DB) error {
-		var claimed []model.MonitorTarget
-		err := tx.Raw(`UPDATE monitor_targets SET state = 'processing'
+		query := `UPDATE monitor_targets SET state = 'processing'
 			WHERE id = (
 				SELECT id FROM monitor_targets
-				WHERE enabled = true AND state = 'queued'
+				WHERE enabled = true AND state = 'queued'`
+		args := make([]any, 0, len(skip))
+		if len(skip) > 0 {
+			marks := make([]string, len(skip))
+			for i, id := range skip {
+				marks[i] = "?"
+				args = append(args, id)
+			}
+			query += ` AND id NOT IN (` + strings.Join(marks, ",") + `)`
+		}
+		query += `
 				ORDER BY id
 				FOR UPDATE SKIP LOCKED
 				LIMIT 1
 			)
-			RETURNING *`).Scan(&claimed).Error
+			RETURNING *`
+		var claimed []model.MonitorTarget
+		err := tx.Raw(query, args...).Scan(&claimed).Error
 		if err != nil {
 			return err
 		}
@@ -156,6 +169,13 @@ func claimTarget(db *gorm.DB, lookback int64, keywords []string) (targetSettings
 }
 
 func settleTarget(db *gorm.DB, id uint, scanErr error) error {
+	var current model.MonitorTarget
+	if err := db.First(&current, id).Error; err != nil {
+		return err
+	}
+	if current.State != "processing" {
+		return nil
+	}
 	state := "done"
 	if scanErr != nil {
 		state = "error"
@@ -168,6 +188,61 @@ func settleTarget(db *gorm.DB, id uint, scanErr error) error {
 		return &config.FieldError{Field: "monitor_target"}
 	}
 	return nil
+}
+
+func applyResolution(db *gorm.DB, id uint, entry scan.Entry, now time.Time) error {
+	title, description, link, visibility := "", "", "", ""
+	var peer *int64
+	if entry.Entity != nil {
+		title = entry.Entity.Title
+		description = entry.Entity.Description
+		if entry.Entity.Username != "" {
+			link = "https://t.me/" + entry.Entity.Username
+			visibility = "public"
+		} else if entry.Entity.ID != 0 {
+			visibility = "private"
+		}
+		if entry.Entity.ID != 0 {
+			value := entry.Entity.ID
+			peer = &value
+		}
+	}
+	if link == "" && strings.Contains(entry.Input, "/joinchat/") {
+		link = entry.Input
+	}
+	presence, state := classifyResolution(entry)
+	updates := map[string]any{
+		"presence":    presence,
+		"state":       state,
+		"title":       title,
+		"description": description,
+		"link":        link,
+		"visibility":  visibility,
+		"peer_id":     peer,
+		"checked_at":  now.Unix(),
+	}
+	result := db.Model(&model.MonitorTarget{}).Where("id = ?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return &config.FieldError{Field: "monitor_target"}
+	}
+	return nil
+}
+
+func classifyResolution(entry scan.Entry) (string, string) {
+	switch entry.Error {
+	case "resolução falhou", "semente inválida", "usuário", "tipo desconhecido":
+		return "", "invalid"
+	case "":
+		if entry.Entity != nil && (entry.Entity.Type == "channel" || entry.Entity.Type == "chat") {
+			return "online", "processing"
+		}
+		return "", "invalid"
+	default:
+		return "offline", "queued"
+	}
 }
 
 func targetFrom(row model.MonitorTarget, lookback int64, keywords []string) (targetSettings, error) {
