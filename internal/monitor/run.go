@@ -42,6 +42,8 @@ type ScanCall struct {
 	LookbackSeconds int64
 	Keywords        []string
 	OnResolved      func(scan.Entry)
+	OnEntry         func(scan.Entry)
+	OnLink          func(scan.Link)
 }
 
 type runtime struct {
@@ -243,6 +245,8 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			mu.Lock()
 			tried = append(tried, target.row.ID)
 			mu.Unlock()
+			var messages int
+			var links []scan.Link
 			call := ScanCall{
 				ScanID:          fmt.Sprintf("monitor-%d", round),
 				LookbackSeconds: target.lookbackSeconds,
@@ -250,10 +254,28 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 				OnResolved: func(entry scan.Entry) {
 					_ = applyResolution(db, target.row.ID, entry, runtime.now())
 				},
+				OnEntry: func(entry scan.Entry) { messages = entry.MessagesRead },
+				OnLink:  func(link scan.Link) { links = append(links, link) },
 			}
 			scanErr := runtime.scanTarget(session, target.row.Input, call)
 			if ctx.Err() != nil {
 				return interrupt()
+			}
+			var current model.MonitorTarget
+			if err := db.First(&current, target.row.ID).Error; err != nil {
+				return err
+			}
+			if current.State == "processing" {
+				if err := recordActivity(db, current, messages, len(links), call.LookbackSeconds, runtime.now(), scanErr); err != nil {
+					return err
+				}
+				if scanErr == nil {
+					for _, link := range links {
+						if err := enqueueLink(db, current, link, runtime.now()); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			if err := settleTarget(db, target.row.ID, scanErr); err != nil {
 				return err
@@ -306,10 +328,16 @@ func visit(ctx context.Context, scanner *scan.Service, cfg *config.Config, call 
 				call.OnResolved(event.Entry)
 			}
 		case scan.EntryEvent:
+			if call.OnEntry != nil {
+				call.OnEntry(event.Entry)
+			}
 			if event.Entry.Error != "" {
 				targetErr = errors.New(event.Entry.Error)
 			}
 		case scan.LinkEvent:
+			if call.OnLink != nil {
+				call.OnLink(event.Link)
+			}
 		case scan.DoneEvent:
 			terminal = true
 			if event.Canceled {

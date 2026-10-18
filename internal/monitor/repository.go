@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -229,6 +230,76 @@ func applyResolution(db *gorm.DB, id uint, entry scan.Entry, now time.Time) erro
 		return &config.FieldError{Field: "monitor_target"}
 	}
 	return nil
+}
+
+func recordActivity(db *gorm.DB, row model.MonitorTarget, messages, links int, lookback int64, now time.Time, scanErr error) error {
+	state := "done"
+	last := ""
+	if scanErr != nil {
+		state = "error"
+		last = scanErr.Error()
+	}
+	fields := []string{"messages_read", "links_found", "messages_24h", "scraped_at", "last_error", "state"}
+	updates := map[string]any{
+		"messages_read": int32(messages),
+		"links_found":   int32(links),
+		"messages_24h":  int32(0),
+		"scraped_at":    now.Unix(),
+		"last_error":    last,
+		"state":         state,
+	}
+	if row.PeerID != nil {
+		var count int64
+		if err := db.Model(&model.RawMessage{}).Where("peer_id = ? AND date >= ?", *row.PeerID, now.Unix()-86400).Count(&count).Error; err != nil {
+			return err
+		}
+		updates["messages_24h"] = int32(count)
+		var latest sql.NullInt64
+		err := db.Raw(`SELECT MAX(date) FROM raw_messages WHERE peer_id = ? AND date >= ?`, *row.PeerID, now.Unix()-lookback).Row().Scan(&latest)
+		if err != nil {
+			return err
+		}
+		if latest.Valid {
+			updates["last_message_at"] = latest.Int64
+			fields = append(fields, "last_message_at")
+		}
+	}
+	result := db.Model(&model.MonitorTarget{}).Where("id = ?", row.ID).Select(fields).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return &config.FieldError{Field: "monitor_target"}
+	}
+	return nil
+}
+
+func enqueueLink(db *gorm.DB, parent model.MonitorTarget, link scan.Link, now time.Time) error {
+	raw := link.URL
+	if raw == "" {
+		raw = link.Normalized
+	}
+	seed, err := scan.Parse(raw)
+	if err != nil || seed.Normalized == "" || seed.Normalized == parent.Normalized {
+		return nil
+	}
+	var count int64
+	if err := db.Model(&model.MonitorTarget{}).Where("normalized = ?", seed.Normalized).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	from := parent.ID
+	return createTarget(db, &model.MonitorTarget{
+		Input:        seed.Input,
+		Normalized:   seed.Normalized,
+		Enabled:      true,
+		CreatedAt:    now.Unix(),
+		State:        "queued",
+		FromTargetID: &from,
+		SeedTargetID: parent.SeedTargetID,
+	})
 }
 
 func classifyResolution(entry scan.Entry) (string, string) {

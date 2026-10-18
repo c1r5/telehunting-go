@@ -19,6 +19,7 @@ import (
 	"github.com/nxxhx/telehunting-go/pkgs/log"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/gorm/clause"
 )
 
 func TestMonitorAdd(t *testing.T) {
@@ -163,6 +164,7 @@ func TestMonitorRun(t *testing.T) {
 	var gaps [][2]int32
 	var pauses []time.Duration
 	var inflight, maxInflight int
+	var visitErr error
 	release := make(chan struct{})
 	entered := make(chan struct{}, 4)
 	mode := "round"
@@ -202,6 +204,40 @@ func TestMonitorRun(t *testing.T) {
 			switch input {
 			case "https://t.me/exemplo":
 				options.OnResolved(scan.Entry{Entity: &scan.Entity{ID: 10, Type: "channel", Title: "Exemplo", Username: "exemplo", Description: "sobre"}})
+				sent := time.Now().Unix()
+				writeDB, dbErr := database.Open(cmdDSN)
+				if dbErr == nil {
+					dbErr = writeDB.Gorm().Clauses(clause.OnConflict{DoNothing: true}).Create(&model.RawMessage{
+						PeerType:        "channel",
+						PeerID:          10,
+						MessageID:       1,
+						Constructor:     "message",
+						Date:            &sent,
+						Raw:             model.JSON(`{"_":"message","id":1}`),
+						ScanID:          "monitor-1",
+						ScannedAt:       sent,
+						SeedInput:       "https://t.me/exemplo",
+						SeedNormalized:  "exemplo",
+						EntryInput:      "https://t.me/exemplo",
+						EntryNormalized: "exemplo",
+						Path:            model.JSON(`["exemplo"]`),
+					}).Error
+				}
+				if dbErr != nil {
+					mu.Lock()
+					if visitErr == nil {
+						visitErr = dbErr
+					}
+					mu.Unlock()
+				}
+				if options.OnEntry != nil {
+					options.OnEntry(scan.Entry{MessagesRead: 3})
+				}
+				if options.OnLink != nil {
+					options.OnLink(scan.Link{URL: "https://t.me/novolink", Normalized: "novolink", Kind: "username"})
+					options.OnLink(scan.Link{URL: "https://t.me/invalido", Normalized: "invalido", Kind: "username"})
+					options.OnLink(scan.Link{URL: "https://t.me/sumiu", Normalized: "sumiu", Kind: "username"})
+				}
 			case "https://t.me/mais":
 				options.OnResolved(scan.Entry{Error: "canal sem username", Entity: &scan.Entity{ID: 11, Type: "channel", Title: "Mais"}})
 			case "https://t.me/invalido":
@@ -239,6 +275,9 @@ func TestMonitorRun(t *testing.T) {
 	}()
 
 	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt", "--workers", "2")
+	if visitErr != nil {
+		t.Fatal(visitErr)
+	}
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -257,7 +296,7 @@ func TestMonitorRun(t *testing.T) {
 	for i, input := range inputs {
 		seen[input] = calls[i]
 	}
-	if len(seen) != 4 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" {
+	if len(seen) != 5 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" || seen["https://t.me/novolink"].ScanID == "" {
 		t.Fatalf("alvos = %v", inputs)
 	}
 	exemplo := seen["https://t.me/exemplo"]
@@ -289,7 +328,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 4 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
 		t.Fatalf("estado = %+v", state)
 	}
 	rows := map[string]model.MonitorTarget{}
@@ -306,8 +345,12 @@ func TestMonitorRun(t *testing.T) {
 		rows[row.Normalized] = row
 	}
 	got := rows["exemplo"]
-	if got.State != "done" || got.Presence != "online" || got.Title != "Exemplo" || got.Description != "sobre" || got.Link != "https://t.me/exemplo" || got.Visibility != "public" || got.PeerID == nil || *got.PeerID != 10 || got.CheckedAt == nil {
+	if got.State != "done" || got.Presence != "online" || got.Title != "Exemplo" || got.Description != "sobre" || got.Link != "https://t.me/exemplo" || got.Visibility != "public" || got.PeerID == nil || *got.PeerID != 10 || got.CheckedAt == nil || got.MessagesRead != 3 || got.LinksFound != 3 || got.Messages24h != 1 || got.LastMessageAt == nil || got.ScrapedAt == nil || got.LastError != "" {
 		t.Fatalf("exemplo gravado %#v", got)
+	}
+	novo := rows["novolink"]
+	if novo.State != "done" || !novo.Enabled || novo.FromTargetID == nil || *novo.FromTargetID != got.ID || novo.SeedTargetID != got.SeedTargetID || novo.Keywords != nil || novo.LookbackSeconds != nil {
+		t.Fatalf("novolink %#v", novo)
 	}
 	got = rows["mais"]
 	if got.State != "queued" || got.Presence != "offline" || got.Title != "Mais" || got.Link != "" || got.Visibility != "private" || got.PeerID == nil || *got.PeerID != 11 || got.CheckedAt == nil {
@@ -316,6 +359,13 @@ func TestMonitorRun(t *testing.T) {
 	got = rows["invalido"]
 	if got.State != "invalid" || got.Presence != "" || got.Title != "" || got.Link != "" || got.PeerID != nil || got.CheckedAt == nil {
 		t.Fatalf("invalido gravado %#v", got)
+	}
+	if rows["sumiu"].Enabled {
+		t.Fatalf("sumiu %#v", rows["sumiu"])
+	}
+	got = rows["outro"]
+	if got.State != "error" || got.LastError != "resolução falhou" {
+		t.Fatalf("outro gravado %#v", got)
 	}
 
 	db, err = database.Open(cmdDSN)
