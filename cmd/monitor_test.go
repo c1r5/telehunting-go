@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,7 +112,7 @@ func TestMonitorRun(t *testing.T) {
 	t.Setenv("DATABASE_URL", cmdDSN)
 	prepareCmdDB(t)
 	t.Chdir(t.TempDir())
-	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu"} {
+	for _, target := range []string{"https://t.me/exemplo", "https://t.me/outro", "https://t.me/sumiu", "https://t.me/mais"} {
 		code, stdout, stderr = runMonitor(t, "add", target)
 		if code != 0 || stdout != "" || stderr != "" {
 			t.Fatalf("add %s: código %d stdout %q stderr %q", target, code, stdout, stderr)
@@ -135,7 +136,7 @@ func TestMonitorRun(t *testing.T) {
 	}
 	lookback := int64(120)
 	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Updates(map[string]any{
-		"workers":           int32(4),
+		"workers":           int32(1),
 		"batch_size":        int32(1),
 		"delay_min_seconds": int32(7),
 		"delay_max_seconds": int32(9),
@@ -150,12 +151,20 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
+	code, stdout, stderr = runMonitor(t, "run", "--workers", "0")
+	if code != 1 || stdout != "" || stderr != "workers\n" {
+		t.Fatalf("flag workers: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
 
 	var cancel context.CancelFunc
+	var mu sync.Mutex
 	var calls []monitor.ScanCall
 	var inputs []string
 	var gaps [][2]int32
 	var pauses []time.Duration
+	var inflight, maxInflight int
+	release := make(chan struct{})
+	entered := make(chan struct{}, 4)
 	mode := "round"
 	hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession := monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session
 	t.Cleanup(func() {
@@ -170,14 +179,18 @@ func TestMonitorRun(t *testing.T) {
 		return ctx, cancel
 	}
 	monitor.Pause = func(_ context.Context, duration time.Duration) error {
+		mu.Lock()
 		pauses = append(pauses, duration)
+		mu.Unlock()
 		if duration >= time.Minute {
 			return context.Canceled
 		}
 		return nil
 	}
 	monitor.Gap = func(minimum, maximum int32) time.Duration {
+		mu.Lock()
 		gaps = append(gaps, [2]int32{minimum, maximum})
+		mu.Unlock()
 		return 0
 	}
 	monitor.Visit = func(ctx context.Context, _ *scan.Service, cfg *config.Config, options monitor.ScanCall, logger log.Logger) error {
@@ -185,8 +198,21 @@ func TestMonitorRun(t *testing.T) {
 			t.Errorf("log nil")
 		}
 		input := cfg.Seeds[0]
+		mu.Lock()
 		inputs = append(inputs, input)
 		calls = append(calls, options)
+		inflight++
+		if inflight > maxInflight {
+			maxInflight = inflight
+		}
+		mu.Unlock()
+		if mode == "round" {
+			entered <- struct{}{}
+			<-release
+		}
+		mu.Lock()
+		inflight--
+		mu.Unlock()
 		if mode == "interrupt" && input == "https://t.me/outro" {
 			cancel()
 			return nil
@@ -196,22 +222,45 @@ func TestMonitorRun(t *testing.T) {
 		}
 		return nil
 	}
+	go func() {
+		<-entered
+		<-entered
+		close(release)
+	}()
 
-	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt")
+	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt", "--workers", "2")
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	if len(gaps) != 1 || gaps[0] != [2]int32{7, 9} {
+	if len(gaps) < 1 || len(gaps) > 2 {
 		t.Fatalf("atrasos = %v", gaps)
 	}
-	if len(inputs) != 2 || inputs[0] != "https://t.me/exemplo" || inputs[1] != "https://t.me/outro" {
+	for _, gap := range gaps {
+		if gap != [2]int32{7, 9} {
+			t.Fatalf("atrasos = %v", gaps)
+		}
+	}
+	if maxInflight != 2 {
+		t.Fatalf("workers simultâneos = %d", maxInflight)
+	}
+	seen := map[string]monitor.ScanCall{}
+	for i, input := range inputs {
+		seen[input] = calls[i]
+	}
+	if len(seen) != 3 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" {
 		t.Fatalf("alvos = %v", inputs)
 	}
-	if calls[0].ScanID != "monitor-1" || calls[0].LookbackSeconds != 120 || len(calls[0].Keywords) != 1 || calls[0].Keywords[0] != "beta" {
-		t.Fatalf("exemplo = %+v", calls[0])
+	exemplo := seen["https://t.me/exemplo"]
+	if exemplo.ScanID != "monitor-1" || exemplo.LookbackSeconds != 120 || len(exemplo.Keywords) != 1 || exemplo.Keywords[0] != "beta" {
+		t.Fatalf("exemplo = %+v", exemplo)
 	}
-	if calls[1].ScanID != "monitor-1" || calls[1].LookbackSeconds != 3600 || len(calls[1].Keywords) != 1 || calls[1].Keywords[0] != "beta" {
-		t.Fatalf("outro = %+v", calls[1])
+	outro := seen["https://t.me/outro"]
+	if outro.ScanID != "monitor-1" || outro.LookbackSeconds != 3600 || len(outro.Keywords) != 1 || outro.Keywords[0] != "beta" {
+		t.Fatalf("outro = %+v", outro)
+	}
+	mais := seen["https://t.me/mais"]
+	if mais.ScanID != "monitor-1" || mais.LookbackSeconds != 3600 || len(mais.Keywords) != 1 || mais.Keywords[0] != "beta" {
+		t.Fatalf("mais = %+v", mais)
 	}
 	long := 0
 	for _, pause := range pauses {
@@ -226,7 +275,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 2 || state.TargetsDone != 2 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 3 || state.TargetsDone != 3 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
 		t.Fatalf("estado = %+v", state)
 	}
 
@@ -252,7 +301,9 @@ func TestMonitorRun(t *testing.T) {
 	}
 	db.Close()
 	mode = "interrupt"
+	mu.Lock()
 	inputs = nil
+	mu.Unlock()
 	code, stdout, stderr = runMonitor(t, "run")
 	if code != 1 || stdout != "" || stderr != "interrompido\n" {
 		t.Fatalf("interrompido: código %d stdout %q stderr %q", code, stdout, stderr)
@@ -261,8 +312,11 @@ func TestMonitorRun(t *testing.T) {
 	if state.Status != "idle" || state.Round != 2 || state.TargetsDone != 1 || state.LastError != "interrompido" {
 		t.Fatalf("estado interrompido = %+v", state)
 	}
-	if len(inputs) != 2 {
-		t.Fatalf("alvos interrompidos = %v", inputs)
+	mu.Lock()
+	interrupted := append([]string(nil), inputs...)
+	mu.Unlock()
+	if len(interrupted) != 2 {
+		t.Fatalf("alvos interrompidos = %v", interrupted)
 	}
 
 	db, err = database.Open(cmdDSN)
@@ -279,7 +333,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("vazio: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
+	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 1 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
 }

@@ -73,14 +73,14 @@ func releaseMonitor(db *gorm.DB, now time.Time) error {
 	return updateMonitor(db, now, map[string]any{"status": "idle"})
 }
 
-func beginRound(db *gorm.DB, round int32, targets int32, now time.Time) error {
+func beginRound(db *gorm.DB, round int32, targets int32, workers int32, now time.Time) error {
 	startedAt := now.Unix()
 	return updateMonitor(db, now, map[string]any{
 		"round":            round,
 		"last_started_at":  startedAt,
 		"last_finished_at": nil,
 		"last_error":       "",
-		"current_batch":    0,
+		"current_batch":    workers,
 		"targets_total":    targets,
 		"targets_done":     0,
 	})
@@ -105,28 +105,85 @@ func updateMonitor(db *gorm.DB, now time.Time, updates map[string]any) error {
 	return nil
 }
 
-func loadTargets(db *gorm.DB, lookback int64, keywords []string) ([]targetSettings, error) {
-	var rows []model.MonitorTarget
-	if err := db.Where("enabled = ?", true).Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, err
+func requeueTargets(db *gorm.DB) (int32, error) {
+	err := db.Model(&model.MonitorTarget{}).
+		Where("enabled = ? AND state IN ?", true, []string{"queued", "done", "error", "processing"}).
+		Update("state", "queued").Error
+	if err != nil {
+		return 0, err
 	}
-	targets := make([]targetSettings, 0, len(rows))
-	for _, row := range rows {
-		target := targetSettings{row: row, lookbackSeconds: lookback, keywords: append([]string{}, keywords...)}
-		if row.LookbackSeconds != nil {
-			if *row.LookbackSeconds < 1 {
-				return nil, &config.FieldError{Field: "lookback_seconds"}
-			}
-			target.lookbackSeconds = *row.LookbackSeconds
+	var count int64
+	err = db.Model(&model.MonitorTarget{}).Where("enabled = ? AND state = ?", true, "queued").Count(&count).Error
+	return int32(count), err
+}
+
+func queuedTargets(db *gorm.DB) (int64, error) {
+	var count int64
+	err := db.Model(&model.MonitorTarget{}).Where("enabled = ? AND state = ?", true, "queued").Count(&count).Error
+	return count, err
+}
+
+func claimTarget(db *gorm.DB, lookback int64, keywords []string) (targetSettings, bool, error) {
+	var row model.MonitorTarget
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var claimed []model.MonitorTarget
+		err := tx.Raw(`UPDATE monitor_targets SET state = 'processing'
+			WHERE id = (
+				SELECT id FROM monitor_targets
+				WHERE enabled = true AND state = 'queued'
+				ORDER BY id
+				FOR UPDATE SKIP LOCKED
+				LIMIT 1
+			)
+			RETURNING *`).Scan(&claimed).Error
+		if err != nil {
+			return err
 		}
-		if row.Keywords != nil {
-			var targetKeywords []string
-			if err := json.Unmarshal(row.Keywords, &targetKeywords); err != nil || targetKeywords == nil {
-				return nil, &config.FieldError{Field: "keywords"}
-			}
-			target.keywords = targetKeywords
+		if len(claimed) == 0 {
+			return nil
 		}
-		targets = append(targets, target)
+		row = claimed[0]
+		return nil
+	})
+	if err != nil || row.ID == 0 {
+		return targetSettings{}, false, err
 	}
-	return targets, nil
+	target, err := targetFrom(row, lookback, keywords)
+	if err != nil {
+		return targetSettings{}, false, err
+	}
+	return target, true, nil
+}
+
+func settleTarget(db *gorm.DB, id uint, scanErr error) error {
+	state := "done"
+	if scanErr != nil {
+		state = "error"
+	}
+	result := db.Model(&model.MonitorTarget{}).Where("id = ?", id).Update("state", state)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return &config.FieldError{Field: "monitor_target"}
+	}
+	return nil
+}
+
+func targetFrom(row model.MonitorTarget, lookback int64, keywords []string) (targetSettings, error) {
+	target := targetSettings{row: row, lookbackSeconds: lookback, keywords: append([]string{}, keywords...)}
+	if row.LookbackSeconds != nil {
+		if *row.LookbackSeconds < 1 {
+			return targetSettings{}, &config.FieldError{Field: "lookback_seconds"}
+		}
+		target.lookbackSeconds = *row.LookbackSeconds
+	}
+	if row.Keywords != nil {
+		var targetKeywords []string
+		if err := json.Unmarshal(row.Keywords, &targetKeywords); err != nil || targetKeywords == nil {
+			return targetSettings{}, &config.FieldError{Field: "keywords"}
+		}
+		target.keywords = targetKeywords
+	}
+	return target, nil
 }
