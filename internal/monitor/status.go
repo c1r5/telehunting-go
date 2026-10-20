@@ -24,13 +24,17 @@ func newStatus(svc *Service) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = io.WriteString(command.OutOrStdout(), formatStatus(row))
+			counts, err := countQueues(db, row.Status)
+			if err != nil {
+				return err
+			}
+			_, err = io.WriteString(command.OutOrStdout(), formatStatus(row, counts))
 			return err
 		},
 	}
 }
 
-func formatStatus(row model.MonitorState) string {
+func formatStatus(row model.MonitorState, counts queueCounts) string {
 	return field("status", row.Status) +
 		field("round", fmt.Sprintf("%d", row.Round)) +
 		field("started", formatUnix(row.LastStartedAt)) +
@@ -38,7 +42,10 @@ func formatStatus(row model.MonitorState) string {
 		field("targets", fmt.Sprintf("%d", row.TargetsTotal)) +
 		field("done", fmt.Sprintf("%d", row.TargetsDone)) +
 		field("batch", fmt.Sprintf("%d", row.CurrentBatch)) +
-		field("error", row.LastError)
+		field("error", row.LastError) +
+		field("active", fmt.Sprintf("%d", counts.active)) +
+		field("queued", fmt.Sprintf("%d", counts.queued)) +
+		field("invalid", fmt.Sprintf("%d", counts.invalid))
 }
 
 func field(name, value string) string {

@@ -51,10 +51,11 @@ type Report struct {
 type EventKind string
 
 const (
-	EntryEvent EventKind = "entry"
-	LinkEvent  EventKind = "link"
-	DoneEvent  EventKind = "done"
-	ErrorEvent EventKind = "error"
+	ResolvedEvent EventKind = "resolved"
+	EntryEvent    EventKind = "entry"
+	LinkEvent     EventKind = "link"
+	DoneEvent     EventKind = "done"
+	ErrorEvent    EventKind = "error"
 )
 
 // Event é um resultado do scan ou o término da execução.
@@ -301,7 +302,7 @@ func walk(ctx context.Context, app *runner, items []parsed, seen map[string]stru
 			return st.markDone()
 		}
 		app.Log.Info(fmt.Sprintf("onda %d | alvos: %d", level, len(current)))
-		batch := runWave(ctx, app, current, st)
+		batch := runWave(ctx, app, current, st, emit)
 		slices.SortFunc(batch, func(a, b scanned) int { return cmp.Compare(a.index, b.index) })
 		included := 0
 		for _, item := range batch {
@@ -355,7 +356,7 @@ type waveJob struct {
 	item  parsed
 }
 
-func runWave(ctx context.Context, app *runner, items []parsed, st *stateStore) []scanned {
+func runWave(ctx context.Context, app *runner, items []parsed, st *stateStore, emit func(Event)) []scanned {
 	jobs := make(chan waveJob)
 	out := make(chan scanned)
 	var wg sync.WaitGroup
@@ -363,7 +364,7 @@ func runWave(ctx context.Context, app *runner, items []parsed, st *stateStore) [
 	for range n {
 		wg.Go(func() {
 			for job := range jobs {
-				got := scanItem(ctx, app, job.item, job.index, st)
+				got := scanItem(ctx, app, job.item, job.index, st, emit)
 				got.index = job.index
 				out <- got
 			}
@@ -390,7 +391,7 @@ func runWave(ctx context.Context, app *runner, items []parsed, st *stateStore) [
 	return batch
 }
 
-func scanItem(ctx context.Context, app *runner, item parsed, index int, st *stateStore) scanned {
+func scanItem(ctx context.Context, app *runner, item parsed, index int, st *stateStore, emit func(Event)) scanned {
 	if app == nil {
 		return scanned{}
 	}
@@ -401,6 +402,7 @@ func scanItem(ctx context.Context, app *runner, item parsed, index int, st *stat
 	if !item.ok {
 		app.Log.Info(operationLine(item.view, "skipped", 0, 0, false, false))
 		_ = st.finish(item.view, nil)
+		emitEvent(emit, Event{Kind: ResolvedEvent, Entry: item.view})
 		return scanned{entry: item.view, include: true}
 	}
 	start := time.Now()
@@ -411,6 +413,7 @@ func scanItem(ctx context.Context, app *runner, item parsed, index int, st *stat
 		app.Log.Info(operationLine(view, "skipped", 0, time.Since(start), true, true))
 		return scanned{}
 	}
+	emitEvent(emit, Event{Kind: ResolvedEvent, Entry: view})
 	var texts []SourceText
 	if history {
 		display := ""
@@ -532,7 +535,8 @@ func resolve(ctx context.Context, app *runner, seed Seed) (Entry, telegram.ChatI
 	switch chat.Type {
 	case telegram.PeerUser:
 		view.Entity = entity(chat)
-		return view, chat, true, nil
+		view.Error = "usuário"
+		return view, chat, false, nil
 	case telegram.PeerChannel:
 		if chat.Username == "" {
 			view.Entity = entity(chat)

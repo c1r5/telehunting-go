@@ -2,6 +2,7 @@ package model
 
 // MonitorConfig é a linha única de monitor_config.
 // id fica 1. keywords é um array JSON de strings. Lista vazia é [].
+// workers é o limite de workers do monitor run. O padrão é 4.
 type MonitorConfig struct {
 	ID              int   `gorm:"primaryKey"`
 	IntervalSeconds int64 `gorm:"not null"`
@@ -10,6 +11,7 @@ type MonitorConfig struct {
 	DelayMaxSeconds int32 `gorm:"not null"`
 	LookbackSeconds int64 `gorm:"not null"`
 	Keywords        JSON  `gorm:"type:jsonb;not null"`
+	Workers         int32 `gorm:"not null;default:4"`
 }
 
 // TableName devolve o nome da tabela.
@@ -35,6 +37,12 @@ func (MonitorState) TableName() string { return "monitor_state" }
 
 // MonitorTarget é um alvo de monitor_targets.
 // normalized é único. keywords e lookback_seconds nulos usam monitor_config.
+// state começa em queued. seed_target_id é a raiz da árvore.
+// No alvo incluído por monitor add, seed_target_id é o próprio id.
+// from_target_id é o alvo em que o link apareceu. Na raiz fica nulo.
+// title, description, link e visibility ficam vazios quando não houver valor.
+// peer_id, last_message_at, checked_at e scraped_at ficam nulos nesse caso.
+// messages_24h conta mensagens do peer com data nas últimas 24 horas já gravadas.
 type MonitorTarget struct {
 	ID              uint   `gorm:"primaryKey"`
 	Input           string `gorm:"not null"`
@@ -42,7 +50,23 @@ type MonitorTarget struct {
 	Enabled         bool   `gorm:"not null;default:true"`
 	Keywords        JSON   `gorm:"type:jsonb"`
 	LookbackSeconds *int64
-	CreatedAt       int64 `gorm:"not null"`
+	CreatedAt       int64  `gorm:"not null"`
+	State           string `gorm:"not null;default:queued"`
+	Presence        string `gorm:"not null;default:''"`
+	Title           string `gorm:"not null;default:''"`
+	Description     string `gorm:"not null;default:''"`
+	Link            string `gorm:"not null;default:''"`
+	PeerID          *int64
+	Visibility      string `gorm:"not null;default:''"`
+	MessagesRead    int32  `gorm:"not null;default:0"`
+	LinksFound      int32  `gorm:"not null;default:0"`
+	Messages24h     int32  `gorm:"column:messages_24h;not null;default:0"`
+	LastMessageAt   *int64
+	LastError       string `gorm:"not null;default:''"`
+	CheckedAt       *int64
+	ScrapedAt       *int64
+	SeedTargetID    uint  `gorm:"not null;default:0"`
+	FromTargetID    *uint
 }
 
 // TableName devolve o nome da tabela.

@@ -117,7 +117,7 @@ func collect(events <-chan Event) (Report, error) {
 			return report, fmt.Errorf("evento recebido depois do término do scan")
 		}
 		switch event.Kind {
-		case EntryEvent, LinkEvent:
+		case ResolvedEvent, EntryEvent, LinkEvent:
 			continue
 		case DoneEvent:
 			report = event.Report

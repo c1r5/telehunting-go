@@ -7,10 +7,12 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/database"
+	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
 	"github.com/nxxhx/telehunting-go/internal/scan"
 	"github.com/nxxhx/telehunting-go/pkgs/log"
@@ -39,6 +41,9 @@ type ScanCall struct {
 	ScanID          string
 	LookbackSeconds int64
 	Keywords        []string
+	OnResolved      func(scan.Entry)
+	OnEntry         func(scan.Entry)
+	OnLink          func(scan.Link)
 }
 
 type runtime struct {
@@ -47,10 +52,12 @@ type runtime struct {
 	delay      func(int32, int32) time.Duration
 	session    func(context.Context, func(context.Context) error) error
 	scanTarget func(context.Context, string, ScanCall) error
+	workers    int32
 }
 
 func newRun(svc *Service) *cobra.Command {
 	var sessionPath string
+	var workers int
 	command := &cobra.Command{
 		Use:           "run",
 		SilenceUsage:  true,
@@ -59,14 +66,22 @@ func newRun(svc *Service) *cobra.Command {
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx, stop := Context()
 			defer stop()
-			return svc.run(ctx, sessionPath, log.Redirect(svc.logger, command.OutOrStdout()))
+			if command.Flags().Changed("workers") && workers < 1 {
+				return &config.FieldError{Field: "workers"}
+			}
+			limit := int32(0)
+			if command.Flags().Changed("workers") {
+				limit = int32(workers)
+			}
+			return svc.run(ctx, sessionPath, log.Redirect(svc.logger, command.OutOrStdout()), limit)
 		},
 	}
 	command.Flags().StringVar(&sessionPath, "session", "", "caminho do bolt")
+	command.Flags().IntVar(&workers, "workers", 0, "limite de workers")
 	return command
 }
 
-func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logger) error {
+func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logger, workers int32) error {
 	db, err := s.database.DB()
 	if err != nil {
 		return err
@@ -89,6 +104,7 @@ func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logge
 			}
 			return Visit(ctx, s.scanner, cfg, call, scanLog)
 		},
+		workers: workers,
 	})
 }
 
@@ -117,68 +133,23 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		}
 		firstRound = false
 		startedAt := runtime.now()
-		targets, err := loadTargets(db, settings.LookbackSeconds, globalKeywords)
+		limit := settings.Workers
+		if runtime.workers > 0 {
+			limit = runtime.workers
+		}
+		targets, err := requeueTargets(db)
 		if err != nil {
 			return err
 		}
 		round++
-		if err := beginRound(db, round, int32(len(targets)), startedAt); err != nil {
+		if err := beginRound(db, round, targets, limit, startedAt); err != nil {
 			return err
 		}
 
-		done := int32(0)
-		batches := 0
 		visitAll := func(session context.Context) error {
-			for start := 0; start < len(targets); start += int(settings.BatchSize) {
-				batch := targets[start:min(start+int(settings.BatchSize), len(targets))]
-				batches++
-				if err := updateMonitor(db, runtime.now(), map[string]any{"current_batch": int32(batches)}); err != nil {
-					return err
-				}
-				for _, target := range batch {
-					if ctx.Err() != nil {
-						if err := markInterrupted(db, runtime.now()); err != nil {
-							return errors.Join(errInterrupted, err)
-						}
-						return errInterrupted
-					}
-					call := ScanCall{
-						ScanID:          fmt.Sprintf("monitor-%d", round),
-						LookbackSeconds: target.lookbackSeconds,
-						Keywords:        append([]string{}, target.keywords...),
-					}
-					scanErr := runtime.scanTarget(session, target.row.Input, call)
-					if ctx.Err() != nil {
-						if err := markInterrupted(db, runtime.now()); err != nil {
-							return errors.Join(errInterrupted, err)
-						}
-						return errInterrupted
-					}
-					done++
-					updates := map[string]any{"targets_done": done}
-					if scanErr != nil {
-						updates["last_error"] = scanErr.Error()
-					}
-					if err := updateMonitor(db, runtime.now(), updates); err != nil {
-						return err
-					}
-				}
-				if start+len(batch) < len(targets) {
-					delay := runtime.delay(settings.DelayMinSeconds, settings.DelayMaxSeconds)
-					if err := runtime.wait(ctx, delay); err != nil {
-						if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-							if updateErr := markInterrupted(db, runtime.now()); updateErr != nil {
-								return errors.Join(errInterrupted, updateErr)
-							}
-							return errInterrupted
-						}
-						return err
-					}
-				}
-			}
-			return nil
+			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit)
 		}
-		if len(targets) > 0 {
+		if targets > 0 {
 			if err := withSession(ctx, runtime.session, visitAll); err != nil {
 				return err
 			}
@@ -187,7 +158,6 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		finishedAt := runtime.now()
 		if err := updateMonitor(db, finishedAt, map[string]any{
 			"last_finished_at": finishedAt.Unix(),
-			"targets_done":     done,
 		}); err != nil {
 			return err
 		}
@@ -202,6 +172,128 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 			return err
 		}
 	}
+}
+
+func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, settings model.MonitorConfig, keywords []string, round int32, limit int32) error {
+	var mu sync.Mutex
+	var once sync.Once
+	var done int32
+	var poolErr error
+	var tried []uint
+	interrupt := func() error {
+		var err error
+		once.Do(func() {
+			err = markInterrupted(db, runtime.now())
+		})
+		if err != nil {
+			return errors.Join(errInterrupted, err)
+		}
+		return errInterrupted
+	}
+	record := func(scanErr error) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if poolErr != nil {
+			return poolErr
+		}
+		done++
+		updates := map[string]any{"targets_done": done}
+		if scanErr != nil {
+			updates["last_error"] = scanErr.Error()
+		}
+		if err := updateMonitor(db, runtime.now(), updates); err != nil {
+			poolErr = err
+			return err
+		}
+		return nil
+	}
+	worker := func() error {
+		first := true
+		for {
+			if ctx.Err() != nil {
+				return interrupt()
+			}
+			if !first {
+				waiting, err := queuedTargets(db)
+				if err != nil {
+					return err
+				}
+				if waiting == 0 {
+					return nil
+				}
+				if err := runtime.wait(ctx, runtime.delay(settings.DelayMinSeconds, settings.DelayMaxSeconds)); err != nil {
+					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+						return interrupt()
+					}
+					return err
+				}
+				if ctx.Err() != nil {
+					return interrupt()
+				}
+			}
+			first = false
+			mu.Lock()
+			skip := append([]uint(nil), tried...)
+			mu.Unlock()
+			target, ok, err := claimTarget(db, settings.LookbackSeconds, keywords, skip)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			mu.Lock()
+			tried = append(tried, target.row.ID)
+			mu.Unlock()
+			var messages int
+			var links []scan.Link
+			call := ScanCall{
+				ScanID:          fmt.Sprintf("monitor-%d", round),
+				LookbackSeconds: target.lookbackSeconds,
+				Keywords:        append([]string{}, target.keywords...),
+				OnResolved: func(entry scan.Entry) {
+					_ = applyResolution(db, target.row.ID, entry, runtime.now())
+				},
+				OnEntry: func(entry scan.Entry) { messages = entry.MessagesRead },
+				OnLink:  func(link scan.Link) { links = append(links, link) },
+			}
+			scanErr := runtime.scanTarget(session, target.row.Input, call)
+			if ctx.Err() != nil {
+				return interrupt()
+			}
+			var current model.MonitorTarget
+			if err := db.First(&current, target.row.ID).Error; err != nil {
+				return err
+			}
+			if current.State == "processing" {
+				if err := recordActivity(db, current, messages, len(links), call.LookbackSeconds, runtime.now(), scanErr); err != nil {
+					return err
+				}
+				if scanErr == nil {
+					for _, link := range links {
+						if err := enqueueLink(db, current, link, runtime.now()); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			if err := settleTarget(db, target.row.ID, scanErr); err != nil {
+				return err
+			}
+			if err := record(scanErr); err != nil {
+				return err
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, int(limit))
+	for i := range int(limit) {
+		wg.Go(func() {
+			errs[i] = worker()
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // withSession roda fn numa sessão do Telegram. Sessão que não abre deixa cada alvo
@@ -231,11 +323,21 @@ func visit(ctx context.Context, scanner *scan.Service, cfg *config.Config, call 
 		Log:     logger,
 	}) {
 		switch event.Kind {
+		case scan.ResolvedEvent:
+			if call.OnResolved != nil {
+				call.OnResolved(event.Entry)
+			}
 		case scan.EntryEvent:
+			if call.OnEntry != nil {
+				call.OnEntry(event.Entry)
+			}
 			if event.Entry.Error != "" {
 				targetErr = errors.New(event.Entry.Error)
 			}
 		case scan.LinkEvent:
+			if call.OnLink != nil {
+				call.OnLink(event.Link)
+			}
 		case scan.DoneEvent:
 			terminal = true
 			if event.Canceled {
