@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -210,9 +212,17 @@ func TestMonitorRun(t *testing.T) {
 	entered := make(chan struct{}, 4)
 	mode := "round"
 	hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession := monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session
+	hookTerminal, hookFrame := monitor.Terminal, monitor.FrameWait
+	var screenOn bool
 	t.Cleanup(func() {
 		monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session = hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession
+		monitor.Terminal, monitor.FrameWait = hookTerminal, hookFrame
 	})
+	monitor.Terminal = func(io.Writer) bool { return screenOn }
+	monitor.FrameWait = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	monitor.Session = func(ctx context.Context, _ *coretelegram.TelegramClient, fn func(context.Context) error) error {
 		return fn(ctx)
 	}
@@ -334,11 +344,13 @@ func TestMonitorRun(t *testing.T) {
 		close(release)
 	}()
 
+	screenOn = true
 	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt", "--workers", "2")
+	screenOn = false
 	if visitErr != nil {
 		t.Fatal(visitErr)
 	}
-	if code != 0 || stdout != "" || stderr != "" {
+	if code != 0 || stderr != "" || !monitorFrame(stdout) {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	if len(gaps) < 1 {
@@ -485,6 +497,25 @@ func TestMonitorRun(t *testing.T) {
 	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 1 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
+}
+
+func monitorFrame(stdout string) bool {
+	for _, piece := range []string{
+		"\x1b[H\x1b[2J",
+		"|_   _/ ___|",
+		"by c1r5",
+		strings.Repeat("-", 64),
+		"round      1",
+		"workers    0 / 2",
+		"done       5",
+		"errors     1",
+		"found      1",
+	} {
+		if !strings.Contains(stdout, piece) {
+			return false
+		}
+	}
+	return true
 }
 
 func readMonitorState(t *testing.T, dsn string) model.MonitorState {
