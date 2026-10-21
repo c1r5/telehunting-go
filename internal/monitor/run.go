@@ -346,22 +346,25 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			}
 			var current model.MonitorTarget
 			if err := db.First(&current, target.row.ID).Error; err != nil {
-				return err
-			}
-			if current.State == "processing" {
-				if err := recordActivity(db, current, messages, len(links), call.LookbackSeconds, runtime.now(), scanErr); err != nil {
-					return err
-				}
 				if scanErr == nil {
+					scanErr = err
+				}
+			} else if current.State == "processing" {
+				if err := recordActivity(db, current, messages, len(links), call.LookbackSeconds, runtime.now(), scanErr); err != nil {
+					if scanErr == nil {
+						scanErr = err
+					}
+				} else if scanErr == nil {
 					for _, link := range links {
 						if err := enqueueLink(db, current, link, runtime.now()); err != nil {
-							return err
+							scanErr = err
+							break
 						}
 					}
 				}
 			}
-			if err := settleTarget(db, target.row.ID, scanErr); err != nil {
-				return err
+			if err := settleTarget(db, target.row.ID, scanErr); err != nil && scanErr == nil {
+				scanErr = err
 			}
 			if err := record(scanErr); err != nil {
 				return err
