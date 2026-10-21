@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -22,7 +23,7 @@ import (
 
 var errInterrupted = errors.New("interrompido")
 
-// Ganchos do run. O teste troca o relógio, as esperas, a sessão e a visita a cada alvo.
+// Ganchos do run. O teste troca o relógio, as esperas, a sessão, a visita e o quadro.
 var (
 	Context = func() (context.Context, context.CancelFunc) {
 		return signal.NotifyContext(context.Background(), os.Interrupt)
@@ -33,6 +34,17 @@ var (
 	Visit   = visit
 	Session = func(ctx context.Context, client *telegram.TelegramClient, fn func(context.Context) error) error {
 		return client.WithClient(ctx, fn)
+	}
+	// FrameWait bloqueia até o próximo quadro. O teste espera o cancelamento e não dorme.
+	FrameWait = func(ctx context.Context) error {
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
 	}
 )
 
@@ -53,6 +65,9 @@ type runtime struct {
 	session    func(context.Context, func(context.Context) error) error
 	scanTarget func(context.Context, string, ScanCall) error
 	workers    int32
+	out        io.Writer
+	screen     bool
+	draw       *sync.Mutex
 }
 
 func newRun(svc *Service) *cobra.Command {
@@ -73,7 +88,13 @@ func newRun(svc *Service) *cobra.Command {
 			if command.Flags().Changed("workers") {
 				limit = int32(workers)
 			}
-			return svc.run(ctx, sessionPath, log.Redirect(svc.logger, command.OutOrStdout()), limit)
+			out := command.OutOrStdout()
+			logOut := out
+			screen := Terminal(out)
+			if screen {
+				logOut = io.Discard
+			}
+			return svc.run(ctx, sessionPath, log.Redirect(svc.logger, logOut), limit, out, screen)
 		},
 	}
 	command.Flags().StringVar(&sessionPath, "session", "", "caminho do bolt")
@@ -81,7 +102,7 @@ func newRun(svc *Service) *cobra.Command {
 	return command
 }
 
-func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logger, workers int32) error {
+func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logger, workers int32, out io.Writer, screen bool) error {
 	db, err := s.database.DB()
 	if err != nil {
 		return err
@@ -105,6 +126,9 @@ func (s *Service) run(ctx context.Context, sessionPath string, scanLog log.Logge
 			return Visit(ctx, s.scanner, cfg, call, scanLog)
 		},
 		workers: workers,
+		out:     out,
+		screen:  screen,
+		draw:    &sync.Mutex{},
 	})
 }
 
@@ -117,8 +141,38 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 	if err != nil {
 		return err
 	}
+	screenCtx, stopScreen := context.WithCancel(context.Background())
+	var ticks sync.WaitGroup
+	if runtime.screen {
+		if _, err := io.WriteString(runtime.out, cursorHide); err != nil {
+			stopScreen()
+			if releaseErr := releaseMonitor(db, runtime.now()); releaseErr != nil {
+				return errors.Join(err, releaseErr)
+			}
+			return err
+		}
+		ticks.Go(func() {
+			for {
+				if err := FrameWait(screenCtx); err != nil {
+					return
+				}
+				_ = paintFrame(runtime, db)
+			}
+		})
+	}
 	defer func() {
+		stopScreen()
+		ticks.Wait()
 		if err := releaseMonitor(db, runtime.now()); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+		if !runtime.screen {
+			return
+		}
+		if err := paintFrame(runtime, db); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+		if _, err := io.WriteString(runtime.out, cursorShow); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
 	}()
@@ -145,6 +199,9 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		if err := beginRound(db, round, targets, limit, startedAt); err != nil {
 			return err
 		}
+		if err := paintFrame(runtime, db); err != nil {
+			return err
+		}
 
 		visitAll := func(session context.Context) error {
 			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit)
@@ -165,6 +222,16 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		if remaining <= 0 {
 			continue
 		}
+		deadline := startedAt.Add(time.Duration(settings.IntervalSeconds) * time.Second)
+		if err := updateMonitor(db, finishedAt, map[string]any{
+			"phase":      "waiting",
+			"wait_until": deadline.Unix(),
+		}); err != nil {
+			return err
+		}
+		if err := paintFrame(runtime, db); err != nil {
+			return err
+		}
 		if err := runtime.wait(ctx, remaining); err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil
@@ -178,6 +245,8 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 	var mu sync.Mutex
 	var once sync.Once
 	var done int32
+	var active int32
+	var failed int32
 	var poolErr error
 	var tried []uint
 	interrupt := func() error {
@@ -197,8 +266,14 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			return poolErr
 		}
 		done++
-		updates := map[string]any{"targets_done": done}
+		active--
+		updates := map[string]any{
+			"targets_done":   done,
+			"workers_active": active,
+		}
 		if scanErr != nil {
+			failed++
+			updates["targets_error"] = failed
 			updates["last_error"] = scanErr.Error()
 		}
 		if err := updateMonitor(db, runtime.now(), updates); err != nil {
@@ -244,7 +319,15 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			}
 			mu.Lock()
 			tried = append(tried, target.row.ID)
+			active++
+			activeErr := updateMonitor(db, runtime.now(), map[string]any{"workers_active": active})
+			if activeErr != nil {
+				active--
+			}
 			mu.Unlock()
+			if activeErr != nil {
+				return activeErr
+			}
 			var messages int
 			var links []scan.Link
 			call := ScanCall{

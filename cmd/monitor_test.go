@@ -5,7 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,7 +82,7 @@ func TestMonitorStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runMonitor(t, "status")
-	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 0\ninvalid: 0\n"
+	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 0\ninvalid: 0\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -105,7 +108,7 @@ func TestMonitorStatus(t *testing.T) {
 	}
 	db.Close()
 	code, stdout, stderr = runMonitor(t, "status")
-	want = "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 2\ninvalid: 1\n"
+	want = "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 2\ninvalid: 1\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("filas: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -119,7 +122,7 @@ func TestMonitorStatus(t *testing.T) {
 	}
 	db.Close()
 	code, stdout, stderr = runMonitor(t, "status")
-	want = "status: running\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 4\nerror:\nactive: 1\nqueued: 2\ninvalid: 1\n"
+	want = "status: running\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 4\nerror:\nactive: 1\nqueued: 2\ninvalid: 1\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("em rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -209,9 +212,17 @@ func TestMonitorRun(t *testing.T) {
 	entered := make(chan struct{}, 4)
 	mode := "round"
 	hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession := monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session
+	hookTerminal, hookFrame := monitor.Terminal, monitor.FrameWait
+	var screenOn bool
 	t.Cleanup(func() {
 		monitor.Context, monitor.Clock, monitor.Pause, monitor.Gap, monitor.Visit, monitor.Session = hookContext, hookClock, hookPause, hookGap, hookVisit, hookSession
+		monitor.Terminal, monitor.FrameWait = hookTerminal, hookFrame
 	})
+	monitor.Terminal = func(io.Writer) bool { return screenOn }
+	monitor.FrameWait = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	monitor.Session = func(ctx context.Context, _ *coretelegram.TelegramClient, fn func(context.Context) error) error {
 		return fn(ctx)
 	}
@@ -291,7 +302,26 @@ func TestMonitorRun(t *testing.T) {
 		if inflight > maxInflight {
 			maxInflight = inflight
 		}
+		snapshot := inflight
 		mu.Unlock()
+		if mode == "round" && snapshot == 2 {
+			midDB, midErr := database.Open(cmdDSN)
+			if midErr == nil {
+				var mid model.MonitorState
+				midErr = midDB.Gorm().First(&mid, 1).Error
+				midDB.Close()
+				if midErr == nil && (mid.WorkersActive != 2 || mid.Phase != "scanning") {
+					midErr = fmt.Errorf("durante a visita: workers %d phase %q", mid.WorkersActive, mid.Phase)
+				}
+			}
+			if midErr != nil {
+				mu.Lock()
+				if visitErr == nil {
+					visitErr = midErr
+				}
+				mu.Unlock()
+			}
+		}
 		if mode == "round" {
 			entered <- struct{}{}
 			<-release
@@ -314,11 +344,13 @@ func TestMonitorRun(t *testing.T) {
 		close(release)
 	}()
 
+	screenOn = true
 	code, stdout, stderr = runMonitor(t, "run", "--session", "bolt", "--workers", "2")
+	screenOn = false
 	if visitErr != nil {
 		t.Fatal(visitErr)
 	}
-	if code != 0 || stdout != "" || stderr != "" {
+	if code != 0 || stderr != "" || !monitorFrame(stdout) {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	if len(gaps) < 1 {
@@ -368,7 +400,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 1 || state.TargetsFound != 1 || state.Phase != "" || state.WaitUntil != nil {
 		t.Fatalf("estado = %+v", state)
 	}
 	rows := map[string]model.MonitorTarget{}
@@ -465,6 +497,25 @@ func TestMonitorRun(t *testing.T) {
 	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 1 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
+}
+
+func monitorFrame(stdout string) bool {
+	for _, piece := range []string{
+		"\x1b[H\x1b[2J",
+		"|_   _/ ___|",
+		"by c1r5",
+		strings.Repeat("-", 64),
+		"round      1",
+		"workers    0 / 2",
+		"done       5",
+		"errors     1",
+		"found      1",
+	} {
+		if !strings.Contains(stdout, piece) {
+			return false
+		}
+	}
+	return true
 }
 
 func readMonitorState(t *testing.T, dsn string) model.MonitorState {

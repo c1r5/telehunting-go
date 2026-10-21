@@ -45,7 +45,12 @@ func formatStatus(row model.MonitorState, counts queueCounts) string {
 		field("error", row.LastError) +
 		field("active", fmt.Sprintf("%d", counts.active)) +
 		field("queued", fmt.Sprintf("%d", counts.queued)) +
-		field("invalid", fmt.Sprintf("%d", counts.invalid))
+		field("invalid", fmt.Sprintf("%d", counts.invalid)) +
+		field("workers", fmt.Sprintf("%d", row.WorkersActive)) +
+		field("errors", fmt.Sprintf("%d", row.TargetsError)) +
+		field("found", fmt.Sprintf("%d", row.TargetsFound)) +
+		field("phase", row.Phase) +
+		field("next", formatUnix(row.WaitUntil))
 }
 
 func field(name, value string) string {

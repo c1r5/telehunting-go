@@ -190,5 +190,23 @@ func registry() *gormigrate.Registry {
 			return nil
 		},
 	})
+	reg.Register(gormigrate.Migration{
+		Version:     5,
+		Description: "acrescenta contadores da rodada",
+		Up: func(db *gorm.DB) error {
+			if err := db.AutoMigrate(&model.MonitorState{}); err != nil {
+				return err
+			}
+			return db.Exec(`UPDATE monitor_state SET workers_active = 0, targets_error = 0, targets_found = 0, phase = '' WHERE id = 1`).Error
+		},
+		Down: func(db *gorm.DB) error {
+			for _, column := range []string{"WorkersActive", "TargetsError", "TargetsFound", "Phase", "WaitUntil"} {
+				if err := db.Migrator().DropColumn(&model.MonitorState{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	return reg
 }
