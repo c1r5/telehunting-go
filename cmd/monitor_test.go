@@ -22,6 +22,7 @@ import (
 	"github.com/nxxhx/telehunting-go/pkgs/log"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -251,6 +252,15 @@ func TestMonitorRun(t *testing.T) {
 			t.Errorf("log nil")
 		}
 		input := cfg.Seeds[0]
+		if mode == "duplicate" {
+			mu.Lock()
+			inputs = append(inputs, input)
+			mu.Unlock()
+			if input == "https://t.me/exemplo" && options.OnLink != nil {
+				options.OnLink(scan.Link{URL: "https://t.me/corrida", Normalized: "corrida", Kind: "username"})
+			}
+			return nil
+		}
 		if options.OnResolved != nil {
 			switch input {
 			case "https://t.me/exemplo":
@@ -496,6 +506,78 @@ func TestMonitorRun(t *testing.T) {
 	state = readMonitorState(t, cmdDSN)
 	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 1 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
+	}
+
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Create(&model.MonitorTarget{
+		Input:      "https://t.me/exemplo",
+		Normalized: "exemplo",
+		Enabled:    true,
+		CreatedAt:  time.Now().Unix(),
+		State:      "queued",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var injected sync.Once
+	if err := db.Gorm().Callback().Create().Before("gorm:create").Register("test:duplicate-target", func(tx *gorm.DB) {
+		row, ok := tx.Statement.Dest.(*model.MonitorTarget)
+		if !ok || row.Normalized != "corrida" {
+			return
+		}
+		injected.Do(func() {
+			sqlDB, openErr := sql.Open("pgx", cmdDSN)
+			if openErr != nil {
+				t.Errorf("abrir: %v", openErr)
+				return
+			}
+			defer sqlDB.Close()
+			_, execErr := sqlDB.Exec(
+				`INSERT INTO monitor_targets (input, normalized, enabled, created_at, state) VALUES ($1, $2, false, $3, 'invalid')`,
+				"https://t.me/corrida", "corrida", time.Now().Unix(),
+			)
+			if execErr != nil {
+				t.Errorf("inserir corrida: %v", execErr)
+			}
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Gorm().Callback().Create().Remove("test:duplicate-target")
+	})
+	db.Close()
+	mode = "duplicate"
+	mu.Lock()
+	inputs = nil
+	mu.Unlock()
+	code, stdout, stderr = runMonitor(t, "run", "--workers", "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("duplicado: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	mu.Lock()
+	dupVisits := append([]string(nil), inputs...)
+	mu.Unlock()
+	if len(dupVisits) != 1 || dupVisits[0] != "https://t.me/exemplo" {
+		t.Fatalf("visitas duplicadas = %v", dupVisits)
+	}
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corrida model.MonitorTarget
+	if err := db.Gorm().Where("normalized = ?", "corrida").First(&corrida).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if corrida.Enabled || corrida.State != "invalid" {
+		t.Fatalf("corrida %#v", corrida)
+	}
+	state = readMonitorState(t, cmdDSN)
+	if state.Status != "idle" || state.LastError != "" || state.TargetsFound != 0 {
+		t.Fatalf("estado duplicado = %+v", state)
 	}
 }
 

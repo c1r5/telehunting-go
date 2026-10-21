@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"errors"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/config"
@@ -37,7 +36,7 @@ func (s *Service) add(input string) error {
 		return err
 	}
 	if count > 0 {
-		return errors.New("alvo já existe")
+		return errTargetExists
 	}
 	return createTarget(db, &model.MonitorTarget{
 		Input:      seed.Input,
