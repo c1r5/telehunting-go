@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nxxhx/telehunting-go/core/config"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/internal/scan"
@@ -33,11 +32,15 @@ func createTarget(db *gorm.DB, row *model.MonitorTarget) error {
 	if row.State == "" {
 		row.State = "queued"
 	}
-	if err := db.Create(row).Error; err != nil {
-		if duplicatedTarget(err) {
-			return errTargetExists
-		}
-		return err
+	result := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "normalized"}},
+		DoNothing: true,
+	}).Create(row)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errTargetExists
 	}
 	if row.SeedTargetID == 0 {
 		row.SeedTargetID = row.ID
@@ -345,11 +348,6 @@ func enqueueLink(db *gorm.DB, parent model.MonitorTarget, link scan.Link, now ti
 	return updateMonitor(db, now, map[string]any{
 		"targets_found": gorm.Expr("targets_found + ?", 1),
 	})
-}
-
-func duplicatedTarget(err error) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "uidx_monitor_target_normalized"
 }
 
 func classifyResolution(entry scan.Entry) (string, string) {

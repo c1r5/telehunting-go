@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nxxhx/telehunting-go/core/contracts"
 	"github.com/nxxhx/telehunting-go/core/model"
 	"github.com/nxxhx/telehunting-go/core/telegram"
+	"gorm.io/gorm/clause"
 )
 
 const messageGap = 100 * time.Millisecond
@@ -163,11 +163,14 @@ func (h telegramHistory) store(item telegram.Message) error {
 	row.HasAttachment = item.HasAttachment
 	row.Raw = model.JSON(item.Raw)
 	row.ScannedAt = time.Now().Unix()
-	err := h.app.DB.Create(&row).Error
-	if err != nil && strings.Contains(err.Error(), "uidx_raw_message") {
-		return nil
-	}
-	return err
+	return h.app.DB.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "peer_type"},
+			{Name: "peer_id"},
+			{Name: "message_id"},
+		},
+		DoNothing: true,
+	}).Create(&row).Error
 }
 
 func fillDescriptions(ctx context.Context, app *runner, links []Link) {
