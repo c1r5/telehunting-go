@@ -19,6 +19,11 @@ func (MonitorConfig) TableName() string { return "monitor_config" }
 
 // MonitorState é a linha única de monitor_state.
 // id fica 1. status é idle ou running. Datas nulas ainda não ocorreram.
+// workers_active é quantos workers estão numa visita.
+// targets_error conta visitas da rodada que terminaram com erro.
+// targets_found conta alvos inseridos na rodada a partir de um link.
+// phase é scanning ou waiting, e fica vazia com o monitor solto.
+// wait_until é o unix UTC em que a espera entre rodadas acaba.
 type MonitorState struct {
 	ID             int    `gorm:"primaryKey"`
 	Status         string `gorm:"not null"`
@@ -30,6 +35,11 @@ type MonitorState struct {
 	TargetsTotal   int32  `gorm:"not null"`
 	TargetsDone    int32  `gorm:"not null"`
 	UpdatedAt      int64  `gorm:"not null"`
+	WorkersActive  int32  `gorm:"not null;default:0"`
+	TargetsError   int32  `gorm:"not null;default:0"`
+	TargetsFound   int32  `gorm:"not null;default:0"`
+	Phase          string `gorm:"not null;default:''"`
+	WaitUntil      *int64
 }
 
 // TableName devolve o nome da tabela.
@@ -65,7 +75,7 @@ type MonitorTarget struct {
 	LastError       string `gorm:"not null;default:''"`
 	CheckedAt       *int64
 	ScrapedAt       *int64
-	SeedTargetID    uint  `gorm:"not null;default:0"`
+	SeedTargetID    uint `gorm:"not null;default:0"`
 	FromTargetID    *uint
 }
 

@@ -94,7 +94,12 @@ func claimMonitor(db *gorm.DB, now time.Time) (int32, error) {
 }
 
 func releaseMonitor(db *gorm.DB, now time.Time) error {
-	return updateMonitor(db, now, map[string]any{"status": "idle"})
+	return updateMonitor(db, now, map[string]any{
+		"status":         "idle",
+		"workers_active": int32(0),
+		"phase":          "",
+		"wait_until":     nil,
+	})
 }
 
 func beginRound(db *gorm.DB, round int32, targets int32, workers int32, now time.Time) error {
@@ -107,6 +112,11 @@ func beginRound(db *gorm.DB, round int32, targets int32, workers int32, now time
 		"current_batch":    workers,
 		"targets_total":    targets,
 		"targets_done":     0,
+		"workers_active":   int32(0),
+		"targets_error":    int32(0),
+		"targets_found":    int32(0),
+		"phase":            "scanning",
+		"wait_until":       nil,
 	})
 }
 
@@ -312,7 +322,7 @@ func enqueueLink(db *gorm.DB, parent model.MonitorTarget, link scan.Link, now ti
 		return nil
 	}
 	from := parent.ID
-	return createTarget(db, &model.MonitorTarget{
+	if err := createTarget(db, &model.MonitorTarget{
 		Input:        seed.Input,
 		Normalized:   seed.Normalized,
 		Enabled:      true,
@@ -320,6 +330,11 @@ func enqueueLink(db *gorm.DB, parent model.MonitorTarget, link scan.Link, now ti
 		State:        "queued",
 		FromTargetID: &from,
 		SeedTargetID: parent.SeedTargetID,
+	}); err != nil {
+		return err
+	}
+	return updateMonitor(db, now, map[string]any{
+		"targets_found": gorm.Expr("targets_found + ?", 1),
 	})
 }
 

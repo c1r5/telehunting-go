@@ -101,11 +101,12 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 4 ||
+	if len(applied) != 5 ||
 		applied[0].Version != 1 || applied[0].Description != "cria raw_messages" || applied[0].AppliedAt <= 0 ||
 		applied[1].Version != 2 || applied[1].Description != "raw_messages.has_attachment" || applied[1].AppliedAt <= 0 ||
 		applied[2].Version != 3 || applied[2].Description != "cria monitor_config, monitor_state e monitor_targets" || applied[2].AppliedAt <= 0 ||
-		applied[3].Version != 4 || applied[3].Description != "acrescenta workers e as colunas do alvo" || applied[3].AppliedAt <= 0 {
+		applied[3].Version != 4 || applied[3].Description != "acrescenta workers e as colunas do alvo" || applied[3].AppliedAt <= 0 ||
+		applied[4].Version != 5 || applied[4].Description != "acrescenta contadores da rodada" || applied[4].AppliedAt <= 0 {
 		t.Fatalf("migrations %#v", applied)
 	}
 	var cfg model.MonitorConfig
@@ -134,7 +135,7 @@ func TestOpen(t *testing.T) {
 	if err := db.Gorm().First(&state, 1).Error; err != nil {
 		t.Fatal(err)
 	}
-	if state.Status != "idle" || state.Round != 0 || state.LastStartedAt != nil || state.LastFinishedAt != nil || state.LastError != "" || state.CurrentBatch != 0 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.UpdatedAt <= 0 {
+	if state.Status != "idle" || state.Round != 0 || state.LastStartedAt != nil || state.LastFinishedAt != nil || state.LastError != "" || state.CurrentBatch != 0 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.UpdatedAt <= 0 || state.WorkersActive != 0 || state.TargetsError != 0 || state.TargetsFound != 0 || state.Phase != "" || state.WaitUntil != nil {
 		t.Fatalf("monitor_state %#v", state)
 	}
 	var targets int64

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -79,7 +80,7 @@ func TestMonitorStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runMonitor(t, "status")
-	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 0\ninvalid: 0\n"
+	want := "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 0\ninvalid: 0\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("status: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -105,7 +106,7 @@ func TestMonitorStatus(t *testing.T) {
 	}
 	db.Close()
 	code, stdout, stderr = runMonitor(t, "status")
-	want = "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 2\ninvalid: 1\n"
+	want = "status: idle\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 0\nerror:\nactive: 0\nqueued: 2\ninvalid: 1\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("filas: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -119,7 +120,7 @@ func TestMonitorStatus(t *testing.T) {
 	}
 	db.Close()
 	code, stdout, stderr = runMonitor(t, "status")
-	want = "status: running\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 4\nerror:\nactive: 1\nqueued: 2\ninvalid: 1\n"
+	want = "status: running\nround: 0\nstarted:\nfinished:\ntargets: 0\ndone: 0\nbatch: 4\nerror:\nactive: 1\nqueued: 2\ninvalid: 1\nworkers: 0\nerrors: 0\nfound: 0\nphase:\nnext:\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("em rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -291,7 +292,26 @@ func TestMonitorRun(t *testing.T) {
 		if inflight > maxInflight {
 			maxInflight = inflight
 		}
+		snapshot := inflight
 		mu.Unlock()
+		if mode == "round" && snapshot == 2 {
+			midDB, midErr := database.Open(cmdDSN)
+			if midErr == nil {
+				var mid model.MonitorState
+				midErr = midDB.Gorm().First(&mid, 1).Error
+				midDB.Close()
+				if midErr == nil && (mid.WorkersActive != 2 || mid.Phase != "scanning") {
+					midErr = fmt.Errorf("durante a visita: workers %d phase %q", mid.WorkersActive, mid.Phase)
+				}
+			}
+			if midErr != nil {
+				mu.Lock()
+				if visitErr == nil {
+					visitErr = midErr
+				}
+				mu.Unlock()
+			}
+		}
 		if mode == "round" {
 			entered <- struct{}{}
 			<-release
@@ -368,7 +388,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil {
+	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 1 || state.TargetsFound != 1 || state.Phase != "" || state.WaitUntil != nil {
 		t.Fatalf("estado = %+v", state)
 	}
 	rows := map[string]model.MonitorTarget{}

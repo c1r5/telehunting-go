@@ -165,6 +165,13 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		if remaining <= 0 {
 			continue
 		}
+		deadline := startedAt.Add(time.Duration(settings.IntervalSeconds) * time.Second)
+		if err := updateMonitor(db, finishedAt, map[string]any{
+			"phase":      "waiting",
+			"wait_until": deadline.Unix(),
+		}); err != nil {
+			return err
+		}
 		if err := runtime.wait(ctx, remaining); err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return nil
@@ -178,6 +185,8 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 	var mu sync.Mutex
 	var once sync.Once
 	var done int32
+	var active int32
+	var failed int32
 	var poolErr error
 	var tried []uint
 	interrupt := func() error {
@@ -197,8 +206,14 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			return poolErr
 		}
 		done++
-		updates := map[string]any{"targets_done": done}
+		active--
+		updates := map[string]any{
+			"targets_done":   done,
+			"workers_active": active,
+		}
 		if scanErr != nil {
+			failed++
+			updates["targets_error"] = failed
 			updates["last_error"] = scanErr.Error()
 		}
 		if err := updateMonitor(db, runtime.now(), updates); err != nil {
@@ -244,7 +259,15 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			}
 			mu.Lock()
 			tried = append(tried, target.row.ID)
+			active++
+			activeErr := updateMonitor(db, runtime.now(), map[string]any{"workers_active": active})
+			if activeErr != nil {
+				active--
+			}
 			mu.Unlock()
+			if activeErr != nil {
+				return activeErr
+			}
 			var messages int
 			var links []scan.Link
 			call := ScanCall{
