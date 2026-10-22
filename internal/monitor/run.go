@@ -160,24 +160,27 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 			}
 		})
 	}
+	plog := openProcessLog()
 	defer func() {
 		stopScreen()
 		ticks.Wait()
 		if err := releaseMonitor(db, runtime.now()); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
-		if !runtime.screen {
-			return
+		if runtime.screen {
+			if err := paintFrame(runtime, db); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+			if _, err := io.WriteString(runtime.out, cursorShow); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
 		}
-		if err := paintFrame(runtime, db); err != nil {
-			retErr = errors.Join(retErr, err)
-		}
-		if _, err := io.WriteString(runtime.out, cursorShow); err != nil {
-			retErr = errors.Join(retErr, err)
-		}
+		plog.monitorEnd(db, runtime.now(), retErr)
+		plog.close()
 	}()
 
 	firstRound := true
+	loggedStart := false
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -209,23 +212,18 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 			}
 			passStart = now
 		}
+		width := workerLimit(settings.Workers, runtime.workers, 0)
+		if !loggedStart {
+			plog.line(now, "monitor start workers=%d targets=%d batches=%d", width, state.PassTargets, passRounds(state.PassTargets, width))
+			loggedStart = true
+		}
 		if state.PassComplete {
 			if err := waitUntil(ctx, db, runtime, passStart.Add(interval)); err != nil {
 				return stopped(err)
 			}
 			continue
 		}
-		rounds := passRounds(state.PassTargets, settings.BatchSize)
-		if rounds > 0 && state.PassBatches < rounds {
-			slot := passStart.Add(time.Duration(settings.IntervalSeconds*int64(state.PassBatches)/int64(rounds)) * time.Second)
-			if now.Before(slot) {
-				if err := waitUntil(ctx, db, runtime, slot); err != nil {
-					return stopped(err)
-				}
-				continue
-			}
-		}
-		batch, err := nextBatch(db, state.ListAfterID, int(settings.BatchSize))
+		batch, err := nextBatch(db, state.ListAfterID, int(width))
 		if err != nil {
 			return err
 		}
@@ -261,7 +259,7 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 		}
 		limit := workerLimit(settings.Workers, runtime.workers, int32(len(batch)))
 		visitAll := func(session context.Context) error {
-			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit, batch)
+			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit, batch, plog)
 		}
 		if err := withSession(ctx, runtime.session, visitAll); err != nil {
 			return err
@@ -332,7 +330,7 @@ func stopped(err error) error {
 	return err
 }
 
-func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, settings model.MonitorConfig, keywords []string, round int32, limit int32, batch []model.MonitorTarget) error {
+func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, settings model.MonitorConfig, keywords []string, round int32, limit int32, batch []model.MonitorTarget, plog *processLog) error {
 	var mu sync.Mutex
 	var once sync.Once
 	var done int32
@@ -408,15 +406,19 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			if err := db.Model(&model.MonitorTarget{}).Where("id = ?", row.ID).Update("state", "processing").Error; err != nil {
 				return err
 			}
+			plog.line(runtime.now(), "target start id=%d normalized=%s", row.ID, row.Normalized)
 			target, err := targetFrom(row, settings.LookbackSeconds, keywords)
 			if err != nil {
-				if settleErr := settleTarget(db, row.ID, err); settleErr != nil {
+				visitErr := err
+				if settleErr := settleTarget(db, row.ID, visitErr); settleErr != nil {
+					plog.targetEnd(db, runtime.now(), row.ID, row.Normalized, settleErr)
 					return settleErr
 				}
 				mu.Lock()
 				if poolErr != nil {
 					err = poolErr
 					mu.Unlock()
+					plog.targetEnd(db, runtime.now(), row.ID, row.Normalized, visitErr)
 					return err
 				}
 				done++
@@ -424,10 +426,11 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 				poolErr = updateMonitor(db, runtime.now(), map[string]any{
 					"targets_done":  done,
 					"targets_error": failed,
-					"last_error":    err.Error(),
+					"last_error":    visitErr.Error(),
 				})
 				err = poolErr
 				mu.Unlock()
+				plog.targetEnd(db, runtime.now(), row.ID, row.Normalized, visitErr)
 				if err != nil {
 					return err
 				}
@@ -441,6 +444,7 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			}
 			mu.Unlock()
 			if activeErr != nil {
+				plog.targetEnd(db, runtime.now(), row.ID, row.Normalized, activeErr)
 				return activeErr
 			}
 			var messages int
@@ -457,6 +461,7 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			}
 			scanErr := runtime.scanTarget(session, target.row.Input, call)
 			if ctx.Err() != nil {
+				plog.targetEnd(db, runtime.now(), row.ID, row.Normalized, errInterrupted)
 				return interrupt()
 			}
 			var current model.MonitorTarget
@@ -481,6 +486,7 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			if err := settleTarget(db, target.row.ID, scanErr); err != nil && scanErr == nil {
 				scanErr = err
 			}
+			plog.targetEnd(db, runtime.now(), target.row.ID, target.row.Normalized, scanErr)
 			if err := record(scanErr); err != nil {
 				return err
 			}
