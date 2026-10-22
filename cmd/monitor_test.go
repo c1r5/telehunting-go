@@ -182,7 +182,7 @@ func TestMonitorRun(t *testing.T) {
 	lookback := int64(120)
 	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Updates(map[string]any{
 		"workers":           int32(1),
-		"batch_size":        int32(1),
+		"batch_size":        int32(100),
 		"delay_min_seconds": int32(7),
 		"delay_max_seconds": int32(9),
 		"keywords":          model.JSON([]byte(`["beta"]`)),
@@ -258,6 +258,15 @@ func TestMonitorRun(t *testing.T) {
 			mu.Unlock()
 			if input == "https://t.me/exemplo" && options.OnLink != nil {
 				options.OnLink(scan.Link{URL: "https://t.me/corrida", Normalized: "corrida", Kind: "username"})
+			}
+			return nil
+		}
+		if mode == "cycle" {
+			mu.Lock()
+			inputs = append(inputs, input)
+			mu.Unlock()
+			if input == "https://t.me/beta" && options.OnResolved != nil {
+				options.OnResolved(scan.Entry{Error: "resolução falhou"})
 			}
 			return nil
 		}
@@ -378,7 +387,7 @@ func TestMonitorRun(t *testing.T) {
 	for i, input := range inputs {
 		seen[input] = calls[i]
 	}
-	if len(seen) != 5 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" || seen["https://t.me/novolink"].ScanID == "" {
+	if len(seen) != 5 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" || seen["https://t.me/novolink"].ScanID != "monitor-2" {
 		t.Fatalf("alvos = %v", inputs)
 	}
 	exemplo := seen["https://t.me/exemplo"]
@@ -410,7 +419,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 1 || state.TargetsTotal != 4 || state.TargetsDone != 5 || state.CurrentBatch != 2 || state.LastError != "resolução falhou" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 1 || state.TargetsFound != 1 || state.Phase != "" || state.WaitUntil != nil {
+	if state.Status != "idle" || state.Round != 2 || state.TargetsTotal != 1 || state.TargetsDone != 1 || state.CurrentBatch != 1 || state.LastError != "" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 0 || state.TargetsFound != 0 || state.Phase != "" || state.WaitUntil != nil {
 		t.Fatalf("estado = %+v", state)
 	}
 	rows := map[string]model.MonitorTarget{}
@@ -467,7 +476,12 @@ func TestMonitorRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Update("status", "idle").Error; err != nil {
+	past := time.Now().Add(-2 * time.Hour).Unix()
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Updates(map[string]any{
+		"status":          "idle",
+		"pass_complete":   true,
+		"pass_started_at": past,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -480,7 +494,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("interrompido: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 2 || state.TargetsDone != 1 || state.LastError != "interrompido" {
+	if state.Status != "idle" || state.Round != 3 || state.TargetsDone != 1 || state.LastError != "interrompido" {
 		t.Fatalf("estado interrompido = %+v", state)
 	}
 	mu.Lock()
@@ -497,6 +511,13 @@ func TestMonitorRun(t *testing.T) {
 	if err := db.Gorm().Exec(`DELETE FROM monitor_targets`).Error; err != nil {
 		t.Fatal(err)
 	}
+	past = time.Now().Add(-2 * time.Hour).Unix()
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Updates(map[string]any{
+		"pass_complete":   true,
+		"pass_started_at": past,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	mode = "empty"
 	code, stdout, stderr = runMonitor(t, "run")
@@ -504,7 +525,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("vazio: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 1 || state.LastError != "" {
+	if state.Status != "idle" || state.Round != 4 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
 
@@ -518,6 +539,13 @@ func TestMonitorRun(t *testing.T) {
 		Enabled:    true,
 		CreatedAt:  time.Now().Unix(),
 		State:      "queued",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	past = time.Now().Add(-2 * time.Hour).Unix()
+	if err := db.Gorm().Model(&model.MonitorState{}).Where("id = ?", 1).Updates(map[string]any{
+		"pass_complete":   true,
+		"pass_started_at": past,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -579,6 +607,102 @@ func TestMonitorRun(t *testing.T) {
 	if state.Status != "idle" || state.LastError != "" || state.TargetsFound != 0 {
 		t.Fatalf("estado duplicado = %+v", state)
 	}
+
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Exec(`DELETE FROM monitor_targets`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Gorm().Model(&model.MonitorConfig{}).Where("id = ?", 1).Updates(map[string]any{
+		"batch_size":       int32(2),
+		"interval_seconds": int64(3600),
+		"workers":          int32(1),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []model.MonitorTarget{
+		{Input: "https://t.me/alpha", Normalized: "alpha", Enabled: true, CreatedAt: 1, State: "done"},
+		{Input: "https://t.me/beta", Normalized: "beta", Enabled: true, CreatedAt: 2, State: "invalid"},
+		{Input: "https://t.me/gamma", Normalized: "gamma", Enabled: false, CreatedAt: 3, State: "queued"},
+		{Input: "https://t.me/delta", Normalized: "delta", Enabled: true, CreatedAt: 4, State: "error"},
+		{Input: "https://t.me/epsilon", Normalized: "epsilon", Enabled: true, CreatedAt: 5, State: "queued"},
+	} {
+		if err := db.Gorm().Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", "gamma").Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	origin := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	var clockMu sync.Mutex
+	clockNow := origin
+	monitor.Clock = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clockNow
+	}
+	monitor.Pause = func(_ context.Context, duration time.Duration) error {
+		clockMu.Lock()
+		clockNow = clockNow.Add(duration)
+		advanced := clockNow.Sub(origin)
+		clockMu.Unlock()
+		mu.Lock()
+		pauses = append(pauses, duration)
+		mu.Unlock()
+		if advanced >= time.Hour {
+			return context.Canceled
+		}
+		return nil
+	}
+	mode = "cycle"
+	mu.Lock()
+	inputs = nil
+	pauses = nil
+	mu.Unlock()
+	code, stdout, stderr = runMonitor(t, "run", "--workers", "1")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("passada: código %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	mu.Lock()
+	cycleVisits := append([]string(nil), inputs...)
+	cyclePauses := append([]time.Duration(nil), pauses...)
+	mu.Unlock()
+	if strings.Join(cycleVisits, ",") != "https://t.me/alpha,https://t.me/beta,https://t.me/delta,https://t.me/epsilon" {
+		t.Fatalf("visitas da passada = %v", cycleVisits)
+	}
+	var hourPauses []time.Duration
+	for _, pause := range cyclePauses {
+		if pause > 0 {
+			hourPauses = append(hourPauses, pause)
+		}
+	}
+	if len(hourPauses) != 2 || hourPauses[0] != 30*time.Minute || hourPauses[1] != 30*time.Minute {
+		t.Fatalf("esperas da passada = %v", cyclePauses)
+	}
+	db, err = database.Open(cmdDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cycleRows []model.MonitorTarget
+	if err := db.Gorm().Order("id").Find(&cycleRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	byName := map[string]model.MonitorTarget{}
+	for _, row := range cycleRows {
+		byName[row.Normalized] = row
+	}
+	if byName["beta"].State != "invalid" || byName["gamma"].Enabled || byName["alpha"].State != "done" || byName["delta"].State != "done" || byName["epsilon"].State != "done" {
+		t.Fatalf("alvos da passada %#v", byName)
+	}
+	state = readMonitorState(t, cmdDSN)
+	if !state.PassComplete || state.ListAfterID != byName["epsilon"].ID || state.PassTargets != 4 || state.PassBatches != 2 {
+		t.Fatalf("cursor da passada = %+v", state)
+	}
 }
 
 func monitorFrame(stdout string) bool {
@@ -588,8 +712,8 @@ func monitorFrame(stdout string) bool {
 		"by c1r5",
 		strings.Repeat("-", 64),
 		"round      1",
-		"workers    0 / 2",
-		"done       5",
+		"workers    0 / 4",
+		"done       4",
 		"errors     1",
 		"found      1",
 	} {

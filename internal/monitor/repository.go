@@ -111,15 +111,15 @@ func releaseMonitor(db *gorm.DB, now time.Time) error {
 	})
 }
 
-func beginRound(db *gorm.DB, round int32, targets int32, workers int32, now time.Time) error {
+func beginRound(db *gorm.DB, round int32, batch int32, now time.Time) error {
 	startedAt := now.Unix()
 	return updateMonitor(db, now, map[string]any{
 		"round":            round,
 		"last_started_at":  startedAt,
 		"last_finished_at": nil,
 		"last_error":       "",
-		"current_batch":    workers,
-		"targets_total":    targets,
+		"current_batch":    batch,
+		"targets_total":    batch,
 		"targets_done":     0,
 		"workers_active":   int32(0),
 		"targets_error":    int32(0),
@@ -148,65 +148,39 @@ func updateMonitor(db *gorm.DB, now time.Time, updates map[string]any) error {
 	return nil
 }
 
-func requeueTargets(db *gorm.DB) (int32, error) {
-	err := db.Model(&model.MonitorTarget{}).
-		Where("enabled = ? AND state IN ?", true, []string{"queued", "done", "error", "processing"}).
-		Update("state", "queued").Error
-	if err != nil {
-		return 0, err
+func nextBatch(db *gorm.DB, afterID uint, limit int) ([]model.MonitorTarget, error) {
+	if limit < 1 {
+		return nil, nil
 	}
-	var count int64
-	err = db.Model(&model.MonitorTarget{}).Where("enabled = ? AND state = ?", true, "queued").Count(&count).Error
-	return int32(count), err
+	var rows []model.MonitorTarget
+	err := db.Where("enabled = ? AND id > ?", true, afterID).Order("id").Limit(limit).Find(&rows).Error
+	return rows, err
 }
 
-func queuedTargets(db *gorm.DB) (int64, error) {
+func moreAfter(db *gorm.DB, afterID uint) (bool, error) {
 	var count int64
-	err := db.Model(&model.MonitorTarget{}).Where("enabled = ? AND state = ?", true, "queued").Count(&count).Error
-	return count, err
+	err := db.Model(&model.MonitorTarget{}).Where("enabled = ? AND id > ?", true, afterID).Count(&count).Error
+	return count > 0, err
 }
 
-func claimTarget(db *gorm.DB, lookback int64, keywords []string, skip []uint) (targetSettings, bool, error) {
-	var row model.MonitorTarget
-	err := db.Transaction(func(tx *gorm.DB) error {
-		query := `UPDATE monitor_targets SET state = 'processing'
-			WHERE id = (
-				SELECT id FROM monitor_targets
-				WHERE enabled = true AND state = 'queued'`
-		args := make([]any, 0, len(skip))
-		if len(skip) > 0 {
-			marks := make([]string, len(skip))
-			for i, id := range skip {
-				marks[i] = "?"
-				args = append(args, id)
-			}
-			query += ` AND id NOT IN (` + strings.Join(marks, ",") + `)`
-		}
-		query += `
-				ORDER BY id
-				FOR UPDATE SKIP LOCKED
-				LIMIT 1
-			)
-			RETURNING *`
-		var claimed []model.MonitorTarget
-		err := tx.Raw(query, args...).Scan(&claimed).Error
-		if err != nil {
-			return err
-		}
-		if len(claimed) == 0 {
-			return nil
-		}
-		row = claimed[0]
-		return nil
+func startPass(db *gorm.DB, now time.Time) error {
+	var count int64
+	if err := db.Model(&model.MonitorTarget{}).Where("enabled = ?", true).Count(&count).Error; err != nil {
+		return err
+	}
+	return updateMonitor(db, now, map[string]any{
+		"list_after_id":   uint(0),
+		"pass_started_at": now.Unix(),
+		"pass_targets":    int32(count),
+		"pass_batches":    int32(0),
+		"pass_complete":   false,
 	})
-	if err != nil || row.ID == 0 {
-		return targetSettings{}, false, err
-	}
-	target, err := targetFrom(row, lookback, keywords)
-	if err != nil {
-		return targetSettings{}, false, err
-	}
-	return target, true, nil
+}
+
+func finishPass(db *gorm.DB, now time.Time) error {
+	return updateMonitor(db, now, map[string]any{
+		"pass_complete": true,
+	})
 }
 
 func settleTarget(db *gorm.DB, id uint, scanErr error) error {

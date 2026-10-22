@@ -208,5 +208,23 @@ func registry() *gormigrate.Registry {
 			return nil
 		},
 	})
+	reg.Register(gormigrate.Migration{
+		Version:     6,
+		Description: "acrescenta o cursor da passada",
+		Up: func(db *gorm.DB) error {
+			if err := db.AutoMigrate(&model.MonitorState{}); err != nil {
+				return err
+			}
+			return db.Exec(`UPDATE monitor_state SET list_after_id = 0, pass_targets = 0, pass_batches = 0, pass_complete = false WHERE id = 1`).Error
+		},
+		Down: func(db *gorm.DB) error {
+			for _, column := range []string{"ListAfterID", "PassStartedAt", "PassTargets", "PassBatches", "PassComplete"} {
+				if err := db.Migrator().DropColumn(&model.MonitorState{}, column); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	return reg
 }

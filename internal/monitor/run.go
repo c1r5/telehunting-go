@@ -179,6 +179,9 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 
 	firstRound := true
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if !firstRound {
 			settings, globalKeywords, err = database.ReadMonitorConfig(db)
 			if err != nil {
@@ -186,69 +189,157 @@ func runWith(ctx context.Context, db *gorm.DB, runtime runtime) (retErr error) {
 			}
 		}
 		firstRound = false
-		startedAt := runtime.now()
-		limit := settings.Workers
-		if runtime.workers > 0 {
-			limit = runtime.workers
-		}
-		targets, err := requeueTargets(db)
+		state, err := readState(db)
 		if err != nil {
 			return err
 		}
+		interval := time.Duration(settings.IntervalSeconds) * time.Second
+		now := runtime.now()
+		passStart := now
+		if state.PassStartedAt != nil {
+			passStart = time.Unix(*state.PassStartedAt, 0)
+		}
+		if state.PassStartedAt == nil || (state.PassComplete && !now.Before(passStart.Add(interval))) {
+			if err := startPass(db, now); err != nil {
+				return err
+			}
+			state, err = readState(db)
+			if err != nil {
+				return err
+			}
+			passStart = now
+		}
+		if state.PassComplete {
+			if err := waitUntil(ctx, db, runtime, passStart.Add(interval)); err != nil {
+				return stopped(err)
+			}
+			continue
+		}
+		rounds := passRounds(state.PassTargets, settings.BatchSize)
+		if rounds > 0 && state.PassBatches < rounds {
+			slot := passStart.Add(time.Duration(settings.IntervalSeconds*int64(state.PassBatches)/int64(rounds)) * time.Second)
+			if now.Before(slot) {
+				if err := waitUntil(ctx, db, runtime, slot); err != nil {
+					return stopped(err)
+				}
+				continue
+			}
+		}
+		batch, err := nextBatch(db, state.ListAfterID, int(settings.BatchSize))
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			if state.ListAfterID == 0 {
+				round++
+				if err := beginRound(db, round, 0, runtime.now()); err != nil {
+					return err
+				}
+				if err := paintFrame(runtime, db); err != nil {
+					return err
+				}
+			}
+			if err := finishPass(db, runtime.now()); err != nil {
+				return err
+			}
+			continue
+		}
+		lastID := batch[len(batch)-1].ID
+		if err := updateMonitor(db, now, map[string]any{
+			"list_after_id": lastID,
+			"pass_batches":  state.PassBatches + 1,
+		}); err != nil {
+			return err
+		}
 		round++
-		if err := beginRound(db, round, targets, limit, startedAt); err != nil {
+		startedAt := runtime.now()
+		if err := beginRound(db, round, int32(len(batch)), startedAt); err != nil {
 			return err
 		}
 		if err := paintFrame(runtime, db); err != nil {
 			return err
 		}
-
+		limit := workerLimit(settings.Workers, runtime.workers, int32(len(batch)))
 		visitAll := func(session context.Context) error {
-			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit)
+			return runPool(ctx, session, db, runtime, settings, globalKeywords, round, limit, batch)
 		}
-		if targets > 0 {
-			if err := withSession(ctx, runtime.session, visitAll); err != nil {
-				return err
-			}
+		if err := withSession(ctx, runtime.session, visitAll); err != nil {
+			return err
 		}
-
 		finishedAt := runtime.now()
 		if err := updateMonitor(db, finishedAt, map[string]any{
 			"last_finished_at": finishedAt.Unix(),
 		}); err != nil {
 			return err
 		}
-		remaining := time.Duration(settings.IntervalSeconds)*time.Second - finishedAt.Sub(startedAt)
-		if remaining <= 0 {
-			continue
-		}
-		deadline := startedAt.Add(time.Duration(settings.IntervalSeconds) * time.Second)
-		if err := updateMonitor(db, finishedAt, map[string]any{
-			"phase":      "waiting",
-			"wait_until": deadline.Unix(),
-		}); err != nil {
-			return err
-		}
 		if err := paintFrame(runtime, db); err != nil {
 			return err
 		}
-		if err := runtime.wait(ctx, remaining); err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-				return nil
-			}
+		more, err := moreAfter(db, lastID)
+		if err != nil {
 			return err
+		}
+		if !more {
+			if err := finishPass(db, finishedAt); err != nil {
+				return err
+			}
 		}
 	}
 }
 
-func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, settings model.MonitorConfig, keywords []string, round int32, limit int32) error {
+func passRounds(targets, batch int32) int32 {
+	if targets < 1 || batch < 1 {
+		return 0
+	}
+	return (targets + batch - 1) / batch
+}
+
+func workerLimit(configured, override, batch int32) int32 {
+	limit := configured
+	if override > 0 {
+		limit = override
+	}
+	if batch > 0 && limit > batch {
+		limit = batch
+	}
+	if limit < 1 {
+		return 1
+	}
+	return limit
+}
+
+func waitUntil(ctx context.Context, db *gorm.DB, runtime runtime, deadline time.Time) error {
+	remaining := deadline.Sub(runtime.now())
+	if remaining <= 0 {
+		return nil
+	}
+	if err := updateMonitor(db, runtime.now(), map[string]any{
+		"phase":      "waiting",
+		"wait_until": deadline.Unix(),
+	}); err != nil {
+		return err
+	}
+	if err := paintFrame(runtime, db); err != nil {
+		return err
+	}
+	return runtime.wait(ctx, remaining)
+}
+
+func stopped(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, settings model.MonitorConfig, keywords []string, round int32, limit int32, batch []model.MonitorTarget) error {
 	var mu sync.Mutex
 	var once sync.Once
 	var done int32
 	var active int32
 	var failed int32
 	var poolErr error
-	var tried []uint
+	var next int
 	interrupt := func() error {
 		var err error
 		once.Do(func() {
@@ -288,14 +379,13 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 			if ctx.Err() != nil {
 				return interrupt()
 			}
+			mu.Lock()
+			if next >= len(batch) {
+				mu.Unlock()
+				return nil
+			}
 			if !first {
-				waiting, err := queuedTargets(db)
-				if err != nil {
-					return err
-				}
-				if waiting == 0 {
-					return nil
-				}
+				mu.Unlock()
 				if err := runtime.wait(ctx, runtime.delay(settings.DelayMinSeconds, settings.DelayMaxSeconds)); err != nil {
 					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 						return interrupt()
@@ -305,20 +395,45 @@ func runPool(ctx, session context.Context, db *gorm.DB, runtime runtime, setting
 				if ctx.Err() != nil {
 					return interrupt()
 				}
+				mu.Lock()
+				if next >= len(batch) {
+					mu.Unlock()
+					return nil
+				}
 			}
-			first = false
-			mu.Lock()
-			skip := append([]uint(nil), tried...)
+			row := batch[next]
+			next++
 			mu.Unlock()
-			target, ok, err := claimTarget(db, settings.LookbackSeconds, keywords, skip)
-			if err != nil {
+			first = false
+			if err := db.Model(&model.MonitorTarget{}).Where("id = ?", row.ID).Update("state", "processing").Error; err != nil {
 				return err
 			}
-			if !ok {
-				return nil
+			target, err := targetFrom(row, settings.LookbackSeconds, keywords)
+			if err != nil {
+				if settleErr := settleTarget(db, row.ID, err); settleErr != nil {
+					return settleErr
+				}
+				mu.Lock()
+				if poolErr != nil {
+					err = poolErr
+					mu.Unlock()
+					return err
+				}
+				done++
+				failed++
+				poolErr = updateMonitor(db, runtime.now(), map[string]any{
+					"targets_done":  done,
+					"targets_error": failed,
+					"last_error":    err.Error(),
+				})
+				err = poolErr
+				mu.Unlock()
+				if err != nil {
+					return err
+				}
+				continue
 			}
 			mu.Lock()
-			tried = append(tried, target.row.ID)
 			active++
 			activeErr := updateMonitor(db, runtime.now(), map[string]any{"workers_active": active})
 			if activeErr != nil {
