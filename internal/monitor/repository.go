@@ -148,24 +148,30 @@ func updateMonitor(db *gorm.DB, now time.Time, updates map[string]any) error {
 	return nil
 }
 
+// eligible limita a passada aos alvos online e aos que ainda não têm presence.
+// Offline e invalid ficam de fora. Enabled false também.
+func eligible(db *gorm.DB) *gorm.DB {
+	return db.Where("enabled = ? AND (presence = ? OR (presence = ? AND state <> ?))", true, "online", "", "invalid")
+}
+
 func nextBatch(db *gorm.DB, afterID uint, limit int) ([]model.MonitorTarget, error) {
 	if limit < 1 {
 		return nil, nil
 	}
 	var rows []model.MonitorTarget
-	err := db.Where("enabled = ? AND id > ?", true, afterID).Order("id").Limit(limit).Find(&rows).Error
+	err := eligible(db).Where("id > ?", afterID).Order("id").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
 func moreAfter(db *gorm.DB, afterID uint) (bool, error) {
 	var count int64
-	err := db.Model(&model.MonitorTarget{}).Where("enabled = ? AND id > ?", true, afterID).Count(&count).Error
+	err := eligible(db.Model(&model.MonitorTarget{})).Where("id > ?", afterID).Count(&count).Error
 	return count > 0, err
 }
 
 func startPass(db *gorm.DB, now time.Time) error {
 	var count int64
-	if err := db.Model(&model.MonitorTarget{}).Where("enabled = ?", true).Count(&count).Error; err != nil {
+	if err := eligible(db.Model(&model.MonitorTarget{})).Count(&count).Error; err != nil {
 		return err
 	}
 	return updateMonitor(db, now, map[string]any{

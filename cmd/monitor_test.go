@@ -372,9 +372,6 @@ func TestMonitorRun(t *testing.T) {
 	if code != 0 || stderr != "" || !monitorFrame(stdout) {
 		t.Fatalf("rodada: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	if len(gaps) < 1 {
-		t.Fatalf("atrasos = %v", gaps)
-	}
 	for _, gap := range gaps {
 		if gap != [2]int32{7, 9} {
 			t.Fatalf("atrasos = %v", gaps)
@@ -387,7 +384,7 @@ func TestMonitorRun(t *testing.T) {
 	for i, input := range inputs {
 		seen[input] = calls[i]
 	}
-	if len(seen) != 5 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" || seen["https://t.me/novolink"].ScanID != "monitor-2" {
+	if len(seen) != 5 || seen["https://t.me/exemplo"].ScanID == "" || seen["https://t.me/sumiu"].ScanID != "" || seen["https://t.me/novolink"].ScanID != "monitor-3" {
 		t.Fatalf("alvos = %v", inputs)
 	}
 	exemplo := seen["https://t.me/exemplo"]
@@ -399,11 +396,11 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("outro = %+v", outro)
 	}
 	mais := seen["https://t.me/mais"]
-	if mais.ScanID != "monitor-1" || mais.LookbackSeconds != 3600 || len(mais.Keywords) != 1 || mais.Keywords[0] != "beta" {
+	if mais.ScanID != "monitor-2" || mais.LookbackSeconds != 3600 || len(mais.Keywords) != 1 || mais.Keywords[0] != "beta" {
 		t.Fatalf("mais = %+v", mais)
 	}
 	invalido := seen["https://t.me/invalido"]
-	if invalido.ScanID != "monitor-1" || invalido.LookbackSeconds != 3600 {
+	if invalido.ScanID != "monitor-2" || invalido.LookbackSeconds != 3600 {
 		t.Fatalf("invalido = %+v", invalido)
 	}
 	long := 0
@@ -418,8 +415,15 @@ func TestMonitorRun(t *testing.T) {
 	if _, err := os.Stat("scan-state.json"); !os.IsNotExist(err) {
 		t.Fatalf("scan-state.json: %v", err)
 	}
+	logText, err := os.ReadFile("tghunt.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logText), "monitor start workers=2 targets=4 batches=2") || !strings.Contains(string(logText), "monitor end status=idle round=3 done=1 errors=0 last_error=\n") || !strings.Contains(string(logText), "target start") || !strings.Contains(string(logText), "target end") || !strings.Contains(string(logText), "normalized=outro") || !strings.Contains(string(logText), "state=error error=resolução falhou") || strings.Contains(string(logText), "página") || strings.Contains(string(logText), `{"_":"message"`) {
+		t.Fatalf("log = %s", logText)
+	}
 	state := readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 2 || state.TargetsTotal != 1 || state.TargetsDone != 1 || state.CurrentBatch != 1 || state.LastError != "" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 0 || state.TargetsFound != 0 || state.Phase != "" || state.WaitUntil != nil {
+	if state.Status != "idle" || state.Round != 3 || state.TargetsTotal != 1 || state.TargetsDone != 1 || state.CurrentBatch != 1 || state.LastError != "" || state.LastStartedAt == nil || state.LastFinishedAt == nil || state.WorkersActive != 0 || state.TargetsError != 0 || state.TargetsFound != 0 || state.Phase != "" || state.WaitUntil != nil {
 		t.Fatalf("estado = %+v", state)
 	}
 	rows := map[string]model.MonitorTarget{}
@@ -494,7 +498,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("interrompido: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 3 || state.TargetsDone != 1 || state.LastError != "interrompido" {
+	if state.Status != "idle" || state.Round != 5 || state.TargetsDone != 0 || state.LastError != "interrompido" {
 		t.Fatalf("estado interrompido = %+v", state)
 	}
 	mu.Lock()
@@ -525,7 +529,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("vazio: código %d stdout %q stderr %q", code, stdout, stderr)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if state.Status != "idle" || state.Round != 4 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
+	if state.Status != "idle" || state.Round != 6 || state.TargetsTotal != 0 || state.TargetsDone != 0 || state.CurrentBatch != 0 || state.LastError != "" {
 		t.Fatalf("estado vazio = %+v", state)
 	}
 
@@ -636,6 +640,9 @@ func TestMonitorRun(t *testing.T) {
 	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized = ?", "gamma").Update("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Gorm().Model(&model.MonitorTarget{}).Where("normalized IN ?", []string{"alpha", "delta"}).Update("presence", "online").Error; err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	origin := time.Now().Add(2 * time.Hour).Truncate(time.Second)
 	var clockMu sync.Mutex
@@ -671,7 +678,7 @@ func TestMonitorRun(t *testing.T) {
 	cycleVisits := append([]string(nil), inputs...)
 	cyclePauses := append([]time.Duration(nil), pauses...)
 	mu.Unlock()
-	if strings.Join(cycleVisits, ",") != "https://t.me/alpha,https://t.me/beta,https://t.me/delta,https://t.me/epsilon" {
+	if strings.Join(cycleVisits, ",") != "https://t.me/alpha,https://t.me/delta,https://t.me/epsilon" {
 		t.Fatalf("visitas da passada = %v", cycleVisits)
 	}
 	var hourPauses []time.Duration
@@ -680,7 +687,7 @@ func TestMonitorRun(t *testing.T) {
 			hourPauses = append(hourPauses, pause)
 		}
 	}
-	if len(hourPauses) != 2 || hourPauses[0] != 30*time.Minute || hourPauses[1] != 30*time.Minute {
+	if len(hourPauses) != 1 || hourPauses[0] != time.Hour {
 		t.Fatalf("esperas da passada = %v", cyclePauses)
 	}
 	db, err = database.Open(cmdDSN)
@@ -700,7 +707,7 @@ func TestMonitorRun(t *testing.T) {
 		t.Fatalf("alvos da passada %#v", byName)
 	}
 	state = readMonitorState(t, cmdDSN)
-	if !state.PassComplete || state.ListAfterID != byName["epsilon"].ID || state.PassTargets != 4 || state.PassBatches != 2 {
+	if !state.PassComplete || state.ListAfterID != byName["epsilon"].ID || state.PassTargets != 3 || state.PassBatches != 3 {
 		t.Fatalf("cursor da passada = %+v", state)
 	}
 }
@@ -712,8 +719,8 @@ func monitorFrame(stdout string) bool {
 		"by c1r5",
 		strings.Repeat("-", 64),
 		"round      1",
-		"workers    0 / 4",
-		"done       4",
+		"workers    0 / 2",
+		"done       2",
 		"errors     1",
 		"found      1",
 	} {

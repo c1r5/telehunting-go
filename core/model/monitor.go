@@ -26,8 +26,9 @@ func (MonitorConfig) TableName() string { return "monitor_config" }
 // wait_until é o unix UTC em que a espera entre rodadas acaba.
 // current_batch é quantos alvos a rodada pegou.
 // list_after_id é o último id já pego nesta passada. O próximo batch começa depois dele.
-// pass_started_at é o início da passada. pass_targets é a contagem de enabled nesse início.
-// pass_batches é quantos batches já foram pegos. pass_complete fecha a passada até a hora acabar.
+// pass_started_at é o início da passada. pass_targets é a contagem, nesse início, dos alvos
+// enabled com presence online, ou sem presence e fora de invalid.
+// pass_batches é quantos batches já foram pegos. pass_complete segura a passada até interval_seconds.
 type MonitorState struct {
 	ID             int    `gorm:"primaryKey"`
 	Status         string `gorm:"not null"`
