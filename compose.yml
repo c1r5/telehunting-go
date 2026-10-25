@@ -28,8 +28,8 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-myuser}:${POSTGRES_PASSWORD:-mysecretpassword}@postgresql:5432/tghuntdb
     volumes:
-      - ${TGHUNT_SESSION:-${HOME}/.tdl/data/default}:/session/default:ro
-    command: ["monitor", "run", "--session", "/session/default"]
+      - ${TGHUNT_SESSION:-${HOME}/.tdl/data/default}:/session/default
+    command: ["monitor", "run", "--workers", "100", "--session", "/session/default"]
 
 volumes:
   postgres_data:
