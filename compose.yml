@@ -1,0 +1,35 @@
+services:
+  postgresql:
+    image: postgres:18
+    container_name: postgres-db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-myuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecretpassword}
+      POSTGRES_DB: tghuntdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  tghunt-monitor:
+    build: .
+    container_name: tghunt-monitor
+    restart: always
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-myuser}:${POSTGRES_PASSWORD:-mysecretpassword}@postgresql:5432/tghuntdb
+    volumes:
+      - ${TGHUNT_SESSION:-${HOME}/.tdl/data/default}:/session/default:ro
+    command: ["monitor", "run", "--session", "/session/default"]
+
+volumes:
+  postgres_data:
